@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Shared public user profile for students and mentors. Role is immutable after creation. Emails are never stored here. Mentor approvalStatus is admin-managed only.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the account owner." },
+        "role": { "type": "string", "enum": ["student", "mentor"], "description": "Permanent account role selected once during onboarding." },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "declined"], "description": "Admin-managed mentor approval status. Clients cannot write this field." },
+        "fullName": { "type": "string", "description": "Display name (1-80 chars)." },
+        "college": { "type": "string", "description": "Optional college or institute (max 80 chars)." },
+        "degree": { "type": "string", "description": "Optional degree or branch (max 80 chars)." },
+        "batchYear": { "type": "string", "description": "Optional graduation batch year (max 10 chars)." },
+        "headline": { "type": "string", "description": "Optional short bio headline (max 120 chars)." },
+        "skills": { "type": "array", "description": "Self-declared skills (max 15 strings, each 1-40 chars)." },
+        "mentorRoleTitle": { "type": "string", "description": "Optional mentor role or title (max 80 chars)." },
+        "mentorOrganization": { "type": "string", "description": "Optional mentor organization (max 80 chars)." },
+        "mentorTopics": { "type": "array", "description": "Optional mentor expertise topics (max 10 strings, each 1-40 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "role", "fullName", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Shared project posted by a student owner. Tracks seats, open roles, beginner-friendly toggle, and memberUids atomically.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Student UID who owns the project (immutable)." },
+        "ownerName": { "type": "string", "description": "Denormalized owner display name (1-80 chars)." },
+        "title": { "type": "string", "description": "Project title (1-80 chars)." },
+        "brief": { "type": "string", "description": "Short project brief (1-600 chars)." },
+        "category": { "type": "string", "enum": ["Hackathon", "Academic", "Open Source"] },
+        "openRoles": { "type": "array", "description": "Open roles list (1-10 strings, each 1-40 chars)." },
+        "teamSize": { "type": "integer", "description": "Maximum team size (2-20)." },
+        "filledSeats": { "type": "integer", "description": "Current filled seats (starts at 1, <= teamSize)." },
+        "beginnerFriendly": { "type": "boolean", "description": "Whether beginners are welcome." },
+        "memberUids": { "type": "array", "description": "Denormalized list of current member UIDs (starts with [ownerId])." },
+        "status": { "type": "string", "enum": ["open", "full"], "description": "open when filledSeats < teamSize, full otherwise." },
+        "lastJoinedMemberId": { "type": "string", "description": "Optional UID set during atomic applicant acceptance to enforce member doc creation." },
+        "mentorUid": { "type": "string", "description": "Optional approved mentor UID set atomically when a mentor accepts a mentorship request." },
+        "mentorName": { "type": "string", "description": "Optional accepted mentor display name." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
+      },
+      "required": ["ownerId", "ownerName", "title", "brief", "category", "openRoles", "teamSize", "filledSeats", "beginnerFriendly", "memberUids", "status", "createdAt", "updatedAt"]
+    },
+    "ProjectMember": {
+      "title": "ProjectMember",
+      "description": "Team membership document keyed by userId under /projects/{projectId}/members/{memberId}.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "projectOwnerId": { "type": "string" },
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "memberRole": { "type": "string", "enum": ["owner", "member"] },
+        "assignedRole": { "type": "string", "description": "Team role such as Owner or Android Dev (1-40 chars)." },
+        "joinRequestId": { "type": "string", "description": "Required when memberRole == member to prove accepted join request." },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "projectOwnerId", "userId", "fullName", "memberRole", "assignedRole", "joinedAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Student application to join a project. Doc ID is {projectId}_{applicantId}. Only students may apply; never own or full projects; only owner accepts or declines.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "projectTitle": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "applicantId": { "type": "string" },
+        "applicantName": { "type": "string" },
+        "applicantDegree": { "type": "string" },
+        "applicantSkills": { "type": "array", "description": "Self-declared applicant skills snapshot (max 15)." },
+        "requestedRole": { "type": "string" },
+        "pitchNote": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "projectTitle", "ownerId", "applicantId", "applicantName", "requestedRole", "status", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Shared project task in /tasks/{taskId}. Visible only to project team members and the accepted mentor. Editable by team members only.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "title": { "type": "string", "description": "Task title (1-100 chars)." },
+        "description": { "type": "string", "description": "Optional task notes (max 400 chars)." },
+        "assigneeId": { "type": "string", "description": "Must be a current member UID in the project." },
+        "assigneeName": { "type": "string", "description": "Denormalized assignee display name (1-80 chars)." },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "evidenceLink": { "type": "string", "description": "Optional http/https link to proof of work (max 300 chars)." },
+        "createdById": { "type": "string", "description": "Creator UID (immutable)." },
+        "createdByName": { "type": "string", "description": "Creator display name (immutable)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "title", "assigneeId", "assigneeName", "status", "createdById", "createdByName", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Shared team chat message in /messages/{messageId}. Visible and writable only by project team members and the accepted mentor. Immutable after creation.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["student", "mentor"] },
+        "messageType": { "type": "string", "enum": ["chat", "feedback"], "description": "Optional; only the accepted approved mentor may create feedback messages." },
+        "text": { "type": "string", "description": "Message body (1-1000 chars)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "senderId", "senderName", "senderRole", "text", "createdAt"]
+    },
+    "MentorRequest": {
+      "title": "MentorRequest",
+      "description": "Mentorship request from a student project owner to an approved mentor. Doc ID is {projectId}_{mentorId}. Only the target approved mentor can accept (atomically setting projects/{id}.mentorUid) or decline.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "projectTitle": { "type": "string" },
+        "projectCategory": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "mentorId": { "type": "string" },
+        "mentorName": { "type": "string" },
+        "note": { "type": "string", "description": "Optional owner note to the mentor (max 300 chars)." },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "projectTitle", "ownerId", "ownerName", "mentorId", "mentorName", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Shared user profiles keyed by Auth UID. Emails are never stored. Role is chosen once and immutable. Mentor approvalStatus is managed exclusively in the Firebase console."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Shared student projects visible to active users."
+    },
+    "/projects/{projectId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/ProjectMember" },
+      "description": "Members subcollection created atomically with project creation (owner) or join request acceptance (member)."
+    },
+    "/joinRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/JoinRequest" },
+      "description": "Student team join applications keyed as {projectId}_{applicantId}."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Shared workspace tasks accessible only to project members and the accepted mentor."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Shared workspace chat and mentor feedback messages accessible only to project members and the accepted mentor."
+    },
+    "/mentorRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/MentorRequest" },
+      "description": "Mentorship requests from project owners to approved mentors keyed as {projectId}_{mentorId}."
+    }
+  }
+}

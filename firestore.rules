@@ -1,0 +1,588 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedCharusatEmail() {
+      return hasVerifiedEmail() &&
+             request.auth.token.email.lower().matches('^[a-z0-9._%+\\-]+@charusat\\.edu\\.in$');
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list &&
+             arr.size() <= maxLen &&
+             (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 40));
+    }
+
+    function isNonEmptyStringList(arr, maxLen) {
+      return arr is list &&
+             arr.size() >= 1 &&
+             arr.size() <= maxLen &&
+             arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 40;
+    }
+
+    function userExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function userData(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isStudentUser() {
+      return isSignedIn() &&
+             userExists(request.auth.uid) &&
+             userData(request.auth.uid).role == 'student';
+    }
+
+    function isApprovedMentorUser() {
+      return isSignedIn() &&
+             userExists(request.auth.uid) &&
+             userData(request.auth.uid).role == 'mentor' &&
+             userData(request.auth.uid).get('approvalStatus', 'pending') == 'approved';
+    }
+
+    function isActiveUser() {
+      return isStudentUser() || isApprovedMentorUser();
+    }
+
+    function projectExists(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId));
+    }
+
+    function projectData(projectId) {
+      return get(/databases/$(database)/documents/projects/$(projectId)).data;
+    }
+
+    function isProjectTeamMember(projectId) {
+      return isSignedIn() &&
+             isValidId(projectId) &&
+             projectExists(projectId) &&
+             request.auth.uid in projectData(projectId).memberUids;
+    }
+
+    function isProjectAcceptedMentor(projectId) {
+      return isSignedIn() &&
+             isValidId(projectId) &&
+             projectExists(projectId) &&
+             ('mentorUid' in projectData(projectId)) &&
+             projectData(projectId).mentorUid == request.auth.uid &&
+             isApprovedMentorUser();
+    }
+
+    function isProjectParticipant(projectId) {
+      return isProjectTeamMember(projectId) || isProjectAcceptedMentor(projectId);
+    }
+
+    function isValidEvidenceLink(url) {
+      return url is string &&
+             url.size() <= 300 &&
+             (url.size() == 0 || url.matches('^https?://.+'));
+    }
+
+    function isValidTask(data) {
+      return data.projectId is string && isValidId(data.projectId) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
+             data.assigneeId is string && isValidId(data.assigneeId) &&
+             data.assigneeName is string && data.assigneeName.size() >= 1 && data.assigneeName.size() <= 80 &&
+             data.status in ['todo', 'in_progress', 'done'] &&
+             (!('evidenceLink' in data) || isValidEvidenceLink(data.evidenceLink)) &&
+             data.createdById is string && isValidId(data.createdById) &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMessage(data) {
+      return data.projectId is string && isValidId(data.projectId) &&
+             data.senderId is string && isValidId(data.senderId) &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.senderRole in ['student', 'mentor'] &&
+             (!('messageType' in data) || data.messageType in ['chat', 'feedback']) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidMentorRequest(data) {
+      return data.projectId is string && isValidId(data.projectId) &&
+             data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 80 &&
+             (!('projectCategory' in data) || (data.projectCategory is string && data.projectCategory.size() <= 40)) &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             data.mentorId is string && isValidId(data.mentorId) &&
+             data.mentorName is string && data.mentorName.size() >= 1 && data.mentorName.size() <= 80 &&
+             data.ownerId != data.mentorId &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.status in ['pending', 'accepted', 'declined'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isApprovedMentorId(uid) {
+      return userExists(uid) &&
+             userData(uid).role == 'mentor' &&
+             userData(uid).get('approvalStatus', 'pending') == 'approved';
+    }
+
+    function isValidMentorRequestCreate(requestId) {
+      let project = projectData(incoming().projectId);
+      return requestId == incoming().projectId + '_' + incoming().mentorId &&
+             incoming().ownerId == request.auth.uid &&
+             projectExists(incoming().projectId) &&
+             project.ownerId == request.auth.uid &&
+             !('mentorUid' in project) &&
+             isApprovedMentorId(incoming().mentorId) &&
+             incoming().status == 'pending';
+    }
+
+    function isValidMentorRequestAccept() {
+      let projectBefore = projectData(existing().projectId);
+      let projectAfter = getAfter(/databases/$(database)/documents/projects/$(existing().projectId)).data;
+      return incoming().status == 'accepted' &&
+             !('mentorUid' in projectBefore) &&
+             projectAfter.mentorUid == request.auth.uid &&
+             projectAfter.get('mentorName', '') == existing().mentorName;
+    }
+
+    function isValidProjectMentorAcceptUpdate(projectId) {
+      let reqId = projectId + '_' + request.auth.uid;
+      let reqBefore = get(/databases/$(database)/documents/mentorRequests/$(reqId)).data;
+      let reqAfter = getAfter(/databases/$(database)/documents/mentorRequests/$(reqId)).data;
+      return isApprovedMentorUser() &&
+             !('mentorUid' in existing()) &&
+             incoming().mentorUid == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['mentorUid', 'mentorName', 'updatedAt']) &&
+             exists(/databases/$(database)/documents/mentorRequests/$(reqId)) &&
+             reqBefore.projectId == projectId &&
+             reqBefore.mentorId == request.auth.uid &&
+             reqBefore.status == 'pending' &&
+             reqAfter.status == 'accepted' &&
+             incoming().get('mentorName', '') == reqBefore.mentorName;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.role in ['student', 'mentor'] &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+             (!('college' in data) || (data.college is string && data.college.size() <= 80)) &&
+             (!('degree' in data) || (data.degree is string && data.degree.size() <= 80)) &&
+             (!('batchYear' in data) || (data.batchYear is string && data.batchYear.size() <= 10)) &&
+             (!('headline' in data) || (data.headline is string && data.headline.size() <= 120)) &&
+             (!('skills' in data) || isValidStringList(data.skills, 15)) &&
+             (!('mentorRoleTitle' in data) || (data.mentorRoleTitle is string && data.mentorRoleTitle.size() <= 80)) &&
+             (!('mentorOrganization' in data) || (data.mentorOrganization is string && data.mentorOrganization.size() <= 80)) &&
+             (!('mentorTopics' in data) || isValidStringList(data.mentorTopics, 10)) &&
+             (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'declined']) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProject(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.brief is string && data.brief.size() >= 1 && data.brief.size() <= 600 &&
+             data.category in ['Hackathon', 'Academic', 'Open Source'] &&
+             isNonEmptyStringList(data.openRoles, 10) &&
+             data.teamSize is int && data.teamSize >= 2 && data.teamSize <= 20 &&
+             data.filledSeats is int && data.filledSeats >= 1 && data.filledSeats <= data.teamSize &&
+             data.beginnerFriendly is bool &&
+             data.memberUids is list &&
+             data.memberUids.size() == data.filledSeats &&
+             data.ownerId in data.memberUids &&
+             data.status in ['open', 'full'] &&
+             ((data.filledSeats < data.teamSize && data.status == 'open') ||
+              (data.filledSeats == data.teamSize && data.status == 'full')) &&
+             (!('lastJoinedMemberId' in data) || (data.lastJoinedMemberId is string && isValidId(data.lastJoinedMemberId))) &&
+             (!('mentorUid' in data) || (data.mentorUid is string && isValidId(data.mentorUid))) &&
+             (!('mentorName' in data) || (data.mentorName is string && data.mentorName.size() >= 1 && data.mentorName.size() <= 80)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProjectAcceptUpdate(projectId) {
+      return existing().ownerId == request.auth.uid &&
+             existing().filledSeats < existing().teamSize &&
+             existing().status == 'open' &&
+             incoming().filledSeats == existing().filledSeats + 1 &&
+             incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+             incoming().memberUids.hasAll(existing().memberUids) &&
+             ('lastJoinedMemberId' in incoming()) &&
+             incoming().lastJoinedMemberId != request.auth.uid &&
+             !(incoming().lastJoinedMemberId in existing().memberUids) &&
+             incoming().lastJoinedMemberId in incoming().memberUids &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['filledSeats', 'memberUids', 'status', 'lastJoinedMemberId', 'updatedAt']) &&
+             existsAfter(/databases/$(database)/documents/projects/$(projectId)/members/$(incoming().lastJoinedMemberId));
+    }
+
+    function isValidProjectEditUpdate() {
+      return existing().ownerId == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'brief', 'category', 'openRoles', 'beginnerFriendly', 'updatedAt']);
+    }
+
+    function isValidProjectMember(data, projectId, memberId) {
+      return data.projectId == projectId &&
+             data.projectOwnerId is string && isValidId(data.projectOwnerId) &&
+             data.userId == memberId &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+             data.memberRole in ['owner', 'member'] &&
+             data.assignedRole is string && data.assignedRole.size() >= 1 && data.assignedRole.size() <= 40 &&
+             (!('joinRequestId' in data) || (data.joinRequestId is string && isValidId(data.joinRequestId))) &&
+             isValidTimestamp(data.joinedAt);
+    }
+
+    function isValidOwnerMemberCreate(projectId, memberId) {
+      let projectAfter = getAfter(/databases/$(database)/documents/projects/$(projectId)).data;
+      return memberId == request.auth.uid &&
+             incoming().memberRole == 'owner' &&
+             incoming().projectOwnerId == request.auth.uid &&
+             !('joinRequestId' in incoming()) &&
+             projectAfter.ownerId == request.auth.uid &&
+             projectAfter.filledSeats == 1;
+    }
+
+    function isValidAcceptedMemberCreate(projectId, memberId) {
+      let projectBefore = get(/databases/$(database)/documents/projects/$(projectId)).data;
+      let projectAfter = getAfter(/databases/$(database)/documents/projects/$(projectId)).data;
+      let reqBefore = get(/databases/$(database)/documents/joinRequests/$(incoming().joinRequestId)).data;
+      let reqAfter = getAfter(/databases/$(database)/documents/joinRequests/$(incoming().joinRequestId)).data;
+      return memberId != request.auth.uid &&
+             incoming().memberRole == 'member' &&
+             ('joinRequestId' in incoming()) &&
+             incoming().joinRequestId == projectId + '_' + memberId &&
+             projectBefore.ownerId == request.auth.uid &&
+             incoming().projectOwnerId == request.auth.uid &&
+             projectBefore.filledSeats < projectBefore.teamSize &&
+             projectAfter.filledSeats == projectBefore.filledSeats + 1 &&
+             !(memberId in projectBefore.memberUids) &&
+             memberId in projectAfter.memberUids &&
+             reqBefore.projectId == projectId &&
+             reqBefore.ownerId == request.auth.uid &&
+             reqBefore.applicantId == memberId &&
+             reqBefore.status == 'pending' &&
+             reqAfter.status == 'accepted' &&
+             userData(memberId).role == 'student';
+    }
+
+    function isValidJoinRequest(data) {
+      return data.projectId is string && isValidId(data.projectId) &&
+             data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 80 &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.applicantId is string && isValidId(data.applicantId) &&
+             data.applicantId != data.ownerId &&
+             data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 80 &&
+             (!('applicantDegree' in data) || (data.applicantDegree is string && data.applicantDegree.size() <= 80)) &&
+             (!('applicantSkills' in data) || isValidStringList(data.applicantSkills, 15)) &&
+             data.requestedRole is string && data.requestedRole.size() >= 1 && data.requestedRole.size() <= 40 &&
+             (!('pitchNote' in data) || (data.pitchNote is string && data.pitchNote.size() <= 300)) &&
+             data.status in ['pending', 'accepted', 'declined'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidJoinRequestCreate(requestId) {
+      let project = get(/databases/$(database)/documents/projects/$(incoming().projectId)).data;
+      return requestId == incoming().projectId + '_' + request.auth.uid &&
+             incoming().applicantId == request.auth.uid &&
+             incoming().ownerId == project.ownerId &&
+             project.ownerId != request.auth.uid &&
+             project.status == 'open' &&
+             project.filledSeats < project.teamSize &&
+             !(request.auth.uid in project.memberUids) &&
+             incoming().requestedRole in project.openRoles &&
+             incoming().status == 'pending';
+    }
+
+    function isValidJoinRequestAccept() {
+      let projectBefore = get(/databases/$(database)/documents/projects/$(existing().projectId)).data;
+      let projectAfter = getAfter(/databases/$(database)/documents/projects/$(existing().projectId)).data;
+      return incoming().status == 'accepted' &&
+             projectBefore.filledSeats < projectBefore.teamSize &&
+             projectAfter.filledSeats == projectBefore.filledSeats + 1 &&
+             existsAfter(/databases/$(database)/documents/projects/$(existing().projectId)/members/$(existing().applicantId));
+    }
+
+    // --- Step 1: Shared user profiles (no emails stored) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isActiveUser());
+
+      allow list: if isSignedIn() &&
+                     resource.data.role == 'mentor' &&
+                     resource.data.approvalStatus == 'approved';
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       !('approvalStatus' in incoming()) &&
+                       !('email' in incoming()) &&
+                       incoming().keys().hasAll(['userId', 'role', 'fullName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'role', 'fullName',
+                         'college', 'degree', 'batchYear', 'headline', 'skills',
+                         'mentorRoleTitle', 'mentorOrganization', 'mentorTopics',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       (
+                         (incoming().role == 'student' && isVerifiedCharusatEmail()) ||
+                         (incoming().role == 'mentor' && hasVerifiedEmail())
+                       );
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       !('email' in incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().role == existing().role &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().get('approvalStatus', '') == existing().get('approvalStatus', '') &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'college', 'degree', 'batchYear', 'headline', 'skills',
+                         'mentorRoleTitle', 'mentorOrganization', 'mentorTopics', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    // --- Step 2: Shared projects ---
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isActiveUser();
+
+      // Shared catalog of open/full projects; participants and accepted mentors can also query directly.
+      allow list: if isSignedIn() &&
+                     (resource.data.status in ['open', 'full'] ||
+                      request.auth.uid in resource.data.memberUids ||
+                      resource.data.mentorUid == request.auth.uid);
+
+      allow create: if isStudentUser() &&
+                       isValidId(projectId) &&
+                       isValidProject(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().filledSeats == 1 &&
+                       incoming().status == 'open' &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       !('lastJoinedMemberId' in incoming()) &&
+                       incoming().keys().hasAll([
+                         'ownerId', 'ownerName', 'title', 'brief', 'category',
+                         'openRoles', 'teamSize', 'filledSeats', 'beginnerFriendly',
+                         'memberUids', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerId', 'ownerName', 'title', 'brief', 'category',
+                         'openRoles', 'teamSize', 'filledSeats', 'beginnerFriendly',
+                         'memberUids', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       existsAfter(/databases/$(database)/documents/projects/$(projectId)/members/$(request.auth.uid));
+
+      allow update: if isValidId(projectId) &&
+                       isValidProject(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().teamSize == existing().teamSize &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isStudentUser() && (isValidProjectEditUpdate() || isValidProjectAcceptUpdate(projectId))) ||
+                         isValidProjectMentorAcceptUpdate(projectId)
+                       );
+
+      allow delete: if false;
+
+      match /members/{memberId} {
+        allow get: if isValidId(projectId) && isValidId(memberId) && isProjectParticipant(projectId);
+
+        // Team members and the accepted mentor can list the project roster (for task assignment & workspace).
+        allow list: if isValidId(projectId) && isProjectParticipant(projectId);
+
+        allow create: if isStudentUser() &&
+                         isValidId(projectId) &&
+                         isValidId(memberId) &&
+                         isValidProjectMember(incoming(), projectId, memberId) &&
+                         incoming().keys().hasAll(['projectId', 'projectOwnerId', 'userId', 'fullName', 'memberRole', 'assignedRole', 'joinedAt']) &&
+                         incoming().keys().hasOnly(['projectId', 'projectOwnerId', 'userId', 'fullName', 'memberRole', 'assignedRole', 'joinRequestId', 'joinedAt']) &&
+                         (isValidOwnerMemberCreate(projectId, memberId) || isValidAcceptedMemberCreate(projectId, memberId));
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // --- Step 2: Shared joinRequests ---
+    match /joinRequests/{requestId} {
+      allow get: if isValidId(requestId) &&
+                    isSignedIn() &&
+                    (existing().applicantId == request.auth.uid || existing().ownerId == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.applicantId == request.auth.uid || resource.data.ownerId == request.auth.uid);
+
+      allow create: if isStudentUser() &&
+                       isValidId(requestId) &&
+                       isValidJoinRequest(incoming()) &&
+                       incoming().keys().hasAll(['projectId', 'projectTitle', 'ownerId', 'applicantId', 'applicantName', 'requestedRole', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['projectId', 'projectTitle', 'ownerId', 'applicantId', 'applicantName', 'applicantDegree', 'applicantSkills', 'requestedRole', 'pitchNote', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidJoinRequestCreate(requestId);
+
+      // Only the project owner can accept (atomically with member + seat increment) or decline a pending request.
+      allow update: if isStudentUser() &&
+                       isValidId(requestId) &&
+                       isValidJoinRequest(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       existing().status == 'pending' &&
+                       incoming().projectId == existing().projectId &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().applicantId == existing().applicantId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       (incoming().status == 'declined' || isValidJoinRequestAccept());
+
+      // Applicant can withdraw their own pending request.
+      allow delete: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       existing().applicantId == request.auth.uid &&
+                       existing().status == 'pending';
+    }
+
+    // --- Step 3: Shared workspace tasks (members + accepted mentor read; members write) ---
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isProjectParticipant(existing().projectId);
+
+      allow list: if isProjectParticipant(resource.data.projectId);
+
+      allow create: if isValidId(taskId) &&
+                       isValidTask(incoming()) &&
+                       isProjectTeamMember(incoming().projectId) &&
+                       incoming().createdById == request.auth.uid &&
+                       incoming().assigneeId in projectData(incoming().projectId).memberUids &&
+                       incoming().status == 'todo' &&
+                       incoming().keys().hasAll([
+                         'projectId', 'title', 'assigneeId', 'assigneeName',
+                         'status', 'createdById', 'createdByName', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'projectId', 'title', 'description', 'assigneeId', 'assigneeName',
+                         'status', 'evidenceLink', 'createdById', 'createdByName', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isValidId(taskId) &&
+                       isValidTask(incoming()) &&
+                       isProjectTeamMember(existing().projectId) &&
+                       incoming().projectId == existing().projectId &&
+                       incoming().createdById == existing().createdById &&
+                       incoming().createdByName == existing().createdByName &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().assigneeId in projectData(existing().projectId).memberUids &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'description', 'assigneeId', 'assigneeName',
+                         'status', 'evidenceLink', 'updatedAt'
+                       ]);
+
+      allow delete: if isValidId(taskId) &&
+                       isProjectTeamMember(existing().projectId) &&
+                       (existing().createdById == request.auth.uid ||
+                        projectData(existing().projectId).ownerId == request.auth.uid);
+    }
+
+    // --- Step 3: Shared workspace chat (members + accepted mentor only; immutable messages) ---
+    match /messages/{messageId} {
+      allow get: if isValidId(messageId) && isProjectParticipant(existing().projectId);
+
+      allow list: if isProjectParticipant(resource.data.projectId);
+
+      allow create: if isValidId(messageId) &&
+                       isValidMessage(incoming()) &&
+                       isProjectParticipant(incoming().projectId) &&
+                       incoming().senderId == request.auth.uid &&
+                       incoming().senderRole == userData(request.auth.uid).role &&
+                       (
+                         !('messageType' in incoming()) ||
+                         incoming().messageType == 'chat' ||
+                         (incoming().messageType == 'feedback' && isProjectAcceptedMentor(incoming().projectId))
+                       ) &&
+                       incoming().keys().hasAll([
+                         'projectId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'projectId', 'senderId', 'senderName', 'senderRole', 'messageType', 'text', 'createdAt'
+                       ]);
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // --- Step 4: Mentorship requests (owner requests approved mentor; mentor accepts atomically or declines) ---
+    match /mentorRequests/{requestId} {
+      allow get: if isValidId(requestId) &&
+                    isSignedIn() &&
+                    (existing().ownerId == request.auth.uid || existing().mentorId == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.ownerId == request.auth.uid || resource.data.mentorId == request.auth.uid);
+
+      allow create: if isStudentUser() &&
+                       isValidId(requestId) &&
+                       isValidMentorRequest(incoming()) &&
+                       incoming().keys().hasAll([
+                         'projectId', 'projectTitle', 'ownerId', 'ownerName',
+                         'mentorId', 'mentorName', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'projectId', 'projectTitle', 'projectCategory', 'ownerId', 'ownerName',
+                         'mentorId', 'mentorName', 'note', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidMentorRequestCreate(requestId);
+
+      // Only the target approved mentor can accept (atomically setting project.mentorUid) or decline.
+      allow update: if isApprovedMentorUser() &&
+                       isValidId(requestId) &&
+                       isValidMentorRequest(incoming()) &&
+                       existing().mentorId == request.auth.uid &&
+                       existing().status == 'pending' &&
+                       incoming().projectId == existing().projectId &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().mentorId == existing().mentorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       (incoming().status == 'declined' || isValidMentorRequestAccept());
+
+      // Project owner can cancel their own pending mentor request.
+      allow delete: if isSignedIn() &&
+                       isValidId(requestId) &&
+                       existing().ownerId == request.auth.uid &&
+                       existing().status == 'pending';
+    }
+  }
+}
