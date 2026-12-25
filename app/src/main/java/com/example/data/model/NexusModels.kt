@@ -41,7 +41,8 @@ enum class ProjectCategory(val label: String) {
 
 enum class ProjectStatus(val raw: String, val label: String) {
     OPEN("open", "Open"),
-    FULL("full", "Full");
+    FULL("full", "Full"),
+    CLOSED("closed", "Closed");
 
     companion object {
         fun fromRaw(raw: String?): ProjectStatus =
@@ -145,6 +146,7 @@ data class Project(
     val memberUids: List<String> = emptyList(),
     val status: String = ProjectStatus.OPEN.raw,
     val lastJoinedMemberId: String = "",
+    val lastRemovedMemberId: String = "",
     val mentorUid: String = "",
     val mentorName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,

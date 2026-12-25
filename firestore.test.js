@@ -654,3 +654,438 @@ test("Mentor can decline a pending request; owner can withdraw a pending request
   await assertFails(mentorDb.collection("projects").doc("proj_d").collection("members").get());
   await assertFails(mentorDb.collection("tasks").where("projectId", "==", "proj_d").get());
 });
+
+// ================= FIX 1–4 TESTS =================
+
+test("Fix 1: Only students with a profile and approved mentors can list projects or approved mentors", async () => {
+  await seedUsers();
+  await seedProjectWithMembersAndMentor("proj_list", null);
+
+  const studentDb = authedDb(STUDENT_OWNER);
+  const approvedMentorDb = authedDb(MENTOR_APPROVED, "mentor@example.com", true);
+  const pendingMentorDb = authedDb(MENTOR_PENDING, "pending@example.com", true);
+  const noProfileDb = authedDb("no_profile_user", "new@charusat.edu.in", true);
+
+  // Student with profile CAN list projects & approved mentors
+  await assertSucceeds(studentDb.collection("projects").where("status", "in", ["open", "full"]).get());
+  await assertSucceeds(
+    studentDb.collection("users").where("role", "==", "mentor").where("approvalStatus", "==", "approved").get()
+  );
+
+  // Approved mentor CAN list projects & approved mentors
+  await assertSucceeds(approvedMentorDb.collection("projects").where("status", "in", ["open", "full"]).get());
+  await assertSucceeds(
+    approvedMentorDb.collection("users").where("role", "==", "mentor").where("approvalStatus", "==", "approved").get()
+  );
+
+  // Pending mentor CANNOT list projects or approved mentors
+  await assertFails(pendingMentorDb.collection("projects").where("status", "in", ["open", "full"]).get());
+  await assertFails(
+    pendingMentorDb.collection("users").where("role", "==", "mentor").where("approvalStatus", "==", "approved").get()
+  );
+
+  // Signed-in user without a profile CANNOT list projects or approved mentors
+  await assertFails(noProfileDb.collection("projects").where("status", "in", ["open", "full"]).get());
+  await assertFails(
+    noProfileDb.collection("users").where("role", "==", "mentor").where("approvalStatus", "==", "approved").get()
+  );
+});
+
+test("Fix 2: Every stored name must match that user's profile fullName", async () => {
+  await seedUsers();
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const applicantDb = authedDb(STUDENT_APPLICANT);
+  const thirdDb = authedDb(STUDENT_THIRD);
+  const mentorDb = authedDb(MENTOR_APPROVED, "mentor@example.com", true);
+
+  // 1) Spoofed ownerName on project create fails; matching succeeds
+  const badOwnerProj = ownerDb.batch();
+  badOwnerProj.set(ownerDb.collection("projects").doc("proj_bad"), projectDoc(STUDENT_OWNER, { ownerName: "Fake Owner" }));
+  badOwnerProj.set(ownerDb.collection("projects").doc("proj_bad").collection("members").doc(STUDENT_OWNER), ownerMemberDoc("proj_bad", STUDENT_OWNER));
+  await assertFails(badOwnerProj.commit());
+
+  // 2) Spoofed owner member fullName on project create fails
+  const badOwnerMem = ownerDb.batch();
+  badOwnerMem.set(ownerDb.collection("projects").doc("proj_bad2"), projectDoc(STUDENT_OWNER));
+  badOwnerMem.set(ownerDb.collection("projects").doc("proj_bad2").collection("members").doc(STUDENT_OWNER), ownerMemberDoc("proj_bad2", STUDENT_OWNER, "Fake Member"));
+  await assertFails(badOwnerMem.commit());
+
+  // Seed a clean open project with STUDENT_OWNER and STUDENT_APPLICANT
+  await seedProjectWithMembersAndMentor("proj_names", null);
+
+  // 3) Spoofed applicantName on joinRequest create fails
+  await assertFails(
+    thirdDb.collection("joinRequests").doc(`proj_names_${STUDENT_THIRD}`).set(
+      joinRequestDoc("proj_names", STUDENT_OWNER, STUDENT_THIRD, { applicantName: "Spoofed Name" })
+    )
+  );
+  // Matching applicantName succeeds
+  await assertSucceeds(
+    thirdDb.collection("joinRequests").doc(`proj_names_${STUDENT_THIRD}`).set(
+      joinRequestDoc("proj_names", STUDENT_OWNER, STUDENT_THIRD, { applicantName: "Third Student" })
+    )
+  );
+
+  // 4) Spoofed member fullName on accept joinRequest fails
+  const badAccept = ownerDb.batch();
+  badAccept.update(ownerDb.collection("projects").doc("proj_names"), {
+    filledSeats: 3,
+    memberUids: [STUDENT_OWNER, STUDENT_APPLICANT, STUDENT_THIRD],
+    status: "full",
+    lastJoinedMemberId: STUDENT_THIRD,
+    updatedAt: pastTime(),
+  });
+  badAccept.set(ownerDb.collection("projects").doc("proj_names").collection("members").doc(STUDENT_THIRD), {
+    projectId: "proj_names",
+    projectOwnerId: STUDENT_OWNER,
+    userId: STUDENT_THIRD,
+    fullName: "Wrong Name",
+    memberRole: "member",
+    assignedRole: "Android Dev",
+    joinRequestId: `proj_names_${STUDENT_THIRD}`,
+    joinedAt: pastTime(),
+  });
+  badAccept.update(ownerDb.collection("joinRequests").doc(`proj_names_${STUDENT_THIRD}`), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertFails(badAccept.commit());
+
+  // 5) Spoofed creatorName / assigneeName on task create fails; matching succeeds
+  await assertFails(
+    ownerDb.collection("tasks").doc("t_bad_creator").set(
+      taskDoc("proj_names", STUDENT_OWNER, STUDENT_APPLICANT, { createdByName: "Wrong Creator" })
+    )
+  );
+  await assertFails(
+    ownerDb.collection("tasks").doc("t_bad_assignee").set(
+      taskDoc("proj_names", STUDENT_OWNER, STUDENT_APPLICANT, { assigneeName: "Wrong Assignee" })
+    )
+  );
+  await assertSucceeds(
+    ownerDb.collection("tasks").doc("t_ok").set(taskDoc("proj_names", STUDENT_OWNER, STUDENT_APPLICANT))
+  );
+  // Spoofed assigneeName on task update fails
+  await assertFails(
+    applicantDb.collection("tasks").doc("t_ok").update({
+      assigneeId: STUDENT_OWNER,
+      assigneeName: "Spoofed Owner",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // 6) Spoofed senderName on message create fails
+  await assertFails(
+    ownerDb.collection("messages").doc("m_bad").set(
+      messageDoc("proj_names", STUDENT_OWNER, "Imposter", "student", "Hi")
+    )
+  );
+
+  // 7) Spoofed ownerName or mentorName on mentorRequest create fails
+  await assertFails(
+    ownerDb.collection("mentorRequests").doc(`proj_names_${MENTOR_APPROVED}`).set(
+      mentorRequestDoc("proj_names", STUDENT_OWNER, MENTOR_APPROVED, { ownerName: "Fake Owner" })
+    )
+  );
+  await assertFails(
+    ownerDb.collection("mentorRequests").doc(`proj_names_${MENTOR_APPROVED}`).set(
+      mentorRequestDoc("proj_names", STUDENT_OWNER, MENTOR_APPROVED, { mentorName: "Fake Mentor" })
+    )
+  );
+  await assertSucceeds(
+    ownerDb.collection("mentorRequests").doc(`proj_names_${MENTOR_APPROVED}`).set(
+      mentorRequestDoc("proj_names", STUDENT_OWNER, MENTOR_APPROVED)
+    )
+  );
+
+  // 8) Spoofed mentorName on atomic mentor accept fails; matching succeeds
+  const badMentorAccept = mentorDb.batch();
+  badMentorAccept.update(mentorDb.collection("projects").doc("proj_names"), {
+    mentorUid: MENTOR_APPROVED,
+    mentorName: "Not Real Name",
+    updatedAt: pastTime(),
+  });
+  badMentorAccept.update(mentorDb.collection("mentorRequests").doc(`proj_names_${MENTOR_APPROVED}`), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertFails(badMentorAccept.commit());
+
+  const okMentorAccept = mentorDb.batch();
+  okMentorAccept.update(mentorDb.collection("projects").doc("proj_names"), {
+    mentorUid: MENTOR_APPROVED,
+    mentorName: "Approved Mentor",
+    updatedAt: pastTime(),
+  });
+  okMentorAccept.update(mentorDb.collection("mentorRequests").doc(`proj_names_${MENTOR_APPROVED}`), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(okMentorAccept.commit());
+});
+
+test("Fix 3: Declined join and mentor requests can be resubmitted (declined -> pending) with same checks", async () => {
+  await seedUsers();
+  await seedProjectWithMembersAndMentor("proj_resub", null);
+
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const thirdDb = authedDb(STUDENT_THIRD);
+  const applicantDb = authedDb(STUDENT_APPLICANT);
+  const mentorDb = authedDb(MENTOR_APPROVED, "mentor@example.com", true);
+
+  // Join request: create -> decline -> resubmit
+  const jReqId = `proj_resub_${STUDENT_THIRD}`;
+  await assertSucceeds(
+    thirdDb.collection("joinRequests").doc(jReqId).set(
+      joinRequestDoc("proj_resub", STUDENT_OWNER, STUDENT_THIRD, { applicantName: "Third Student" })
+    )
+  );
+  await assertSucceeds(
+    ownerDb.collection("joinRequests").doc(jReqId).update({ status: "declined", updatedAt: pastTime() })
+  );
+  // Wrong user cannot resubmit
+  await assertFails(
+    applicantDb.collection("joinRequests").doc(jReqId).update({
+      status: "pending",
+      pitchNote: "Hijack",
+      updatedAt: pastTime(),
+    })
+  );
+  // Spoofed name on resubmit fails
+  await assertFails(
+    thirdDb.collection("joinRequests").doc(jReqId).update({
+      status: "pending",
+      applicantName: "Fake Third",
+      updatedAt: pastTime(),
+    })
+  );
+  // Valid resubmit succeeds
+  await assertSucceeds(
+    thirdDb.collection("joinRequests").doc(jReqId).update({
+      status: "pending",
+      applicantName: "Third Student",
+      requestedRole: "UI/UX",
+      pitchNote: "Updated portfolio and role.",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Mentor request: create -> decline -> resubmit
+  const mReqId = `proj_resub_${MENTOR_APPROVED}`;
+  await assertSucceeds(
+    ownerDb.collection("mentorRequests").doc(mReqId).set(
+      mentorRequestDoc("proj_resub", STUDENT_OWNER, MENTOR_APPROVED)
+    )
+  );
+  await assertSucceeds(
+    mentorDb.collection("mentorRequests").doc(mReqId).update({ status: "declined", updatedAt: pastTime() })
+  );
+  // Spoofed mentorName on resubmit fails
+  await assertFails(
+    ownerDb.collection("mentorRequests").doc(mReqId).update({
+      status: "pending",
+      mentorName: "Wrong Mentor",
+      updatedAt: pastTime(),
+    })
+  );
+  // Valid owner resubmit succeeds
+  await assertSucceeds(
+    ownerDb.collection("mentorRequests").doc(mReqId).update({
+      status: "pending",
+      ownerName: "Owner Student",
+      mentorName: "Approved Mentor",
+      note: "Updated scope and timeline.",
+      updatedAt: pastTime(),
+    })
+  );
+});
+
+test("Fix 4: Member leave and owner remove update seats, reassign tasks, and revoke access atomically", async () => {
+  await seedUsers();
+  // Seed a FULL 2/2 project with a task assigned to STUDENT_APPLICANT and a chat message
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("projects").doc("proj_leave").set(
+      projectDoc(STUDENT_OWNER, {
+        teamSize: 2,
+        filledSeats: 2,
+        memberUids: [STUDENT_OWNER, STUDENT_APPLICANT],
+        status: "full",
+      })
+    );
+    await db.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_OWNER).set(
+      ownerMemberDoc("proj_leave", STUDENT_OWNER)
+    );
+    await db.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_APPLICANT).set({
+      projectId: "proj_leave",
+      projectOwnerId: STUDENT_OWNER,
+      userId: STUDENT_APPLICANT,
+      fullName: "Applicant Student",
+      memberRole: "member",
+      assignedRole: "Android Dev",
+      joinRequestId: `proj_leave_${STUDENT_APPLICANT}`,
+      joinedAt: pastTime(),
+    });
+    await db.collection("tasks").doc("t_leave").set(
+      taskDoc("proj_leave", STUDENT_OWNER, STUDENT_APPLICANT)
+    );
+    await db.collection("messages").doc("m_leave").set(
+      messageDoc("proj_leave", STUDENT_OWNER, "Owner Student", "student", "Secret chat")
+    );
+  });
+
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const memberDb = authedDb(STUDENT_APPLICANT);
+  const outsiderDb = authedDb(STUDENT_THIRD);
+
+  // Outsider cannot remove member
+  const outRemove = outsiderDb.batch();
+  outRemove.update(outsiderDb.collection("projects").doc("proj_leave"), {
+    filledSeats: 1,
+    memberUids: [STUDENT_OWNER],
+    status: "open",
+    lastRemovedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  outRemove.delete(outsiderDb.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_APPLICANT));
+  await assertFails(outRemove.commit());
+
+  // Cannot delete member doc alone without updating project
+  await assertFails(
+    memberDb.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_APPLICANT).delete()
+  );
+
+  // Owner cannot leave or remove self
+  const selfRemove = ownerDb.batch();
+  selfRemove.update(ownerDb.collection("projects").doc("proj_leave"), {
+    filledSeats: 1,
+    memberUids: [STUDENT_APPLICANT],
+    status: "open",
+    lastRemovedMemberId: STUDENT_OWNER,
+    updatedAt: pastTime(),
+  });
+  selfRemove.delete(ownerDb.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_OWNER));
+  await assertFails(selfRemove.commit());
+
+  // Member leaves atomically (reopens project, deletes member doc, reassigns task to owner)
+  const leaveBatch = memberDb.batch();
+  leaveBatch.update(memberDb.collection("projects").doc("proj_leave"), {
+    filledSeats: 1,
+    memberUids: [STUDENT_OWNER],
+    status: "open",
+    lastRemovedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  leaveBatch.delete(memberDb.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_APPLICANT));
+  leaveBatch.update(memberDb.collection("tasks").doc("t_leave"), {
+    assigneeId: STUDENT_OWNER,
+    assigneeName: "Owner Student",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(leaveBatch.commit());
+
+  // Former member immediately loses access to tasks, members, and messages
+  await assertFails(memberDb.collection("tasks").where("projectId", "==", "proj_leave").get());
+  await assertFails(memberDb.collection("projects").doc("proj_leave").collection("members").get());
+  await assertFails(memberDb.collection("messages").where("projectId", "==", "proj_leave").get());
+
+  // Owner re-adds STUDENT_THIRD, then removes them atomically
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("projects").doc("proj_leave").update({
+      filledSeats: 2,
+      memberUids: [STUDENT_OWNER, STUDENT_THIRD],
+      status: "full",
+    });
+    await db.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_THIRD).set({
+      projectId: "proj_leave",
+      projectOwnerId: STUDENT_OWNER,
+      userId: STUDENT_THIRD,
+      fullName: "Third Student",
+      memberRole: "member",
+      assignedRole: "UI/UX",
+      joinRequestId: `proj_leave_${STUDENT_THIRD}`,
+      joinedAt: pastTime(),
+    });
+    await db.collection("tasks").doc("t_leave").update({
+      assigneeId: STUDENT_THIRD,
+      assigneeName: "Third Student",
+    });
+  });
+
+  const ownerRemove = ownerDb.batch();
+  ownerRemove.update(ownerDb.collection("projects").doc("proj_leave"), {
+    filledSeats: 1,
+    memberUids: [STUDENT_OWNER],
+    status: "open",
+    lastRemovedMemberId: STUDENT_THIRD,
+    updatedAt: pastTime(),
+  });
+  ownerRemove.delete(ownerDb.collection("projects").doc("proj_leave").collection("members").doc(STUDENT_THIRD));
+  ownerRemove.update(ownerDb.collection("tasks").doc("t_leave"), {
+    assigneeId: STUDENT_OWNER,
+    assigneeName: "Owner Student",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(ownerRemove.commit());
+  await assertFails(outsiderDb.collection("tasks").where("projectId", "==", "proj_leave").get());
+  await assertFails(outsiderDb.collection("messages").where("projectId", "==", "proj_leave").get());
+});
+
+test("Fix 4: Owner can close a project; closed projects block applications, resubmits, and mentor requests", async () => {
+  await seedUsers();
+  await seedProjectWithMembersAndMentor("proj_close", null);
+
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const memberDb = authedDb(STUDENT_APPLICANT);
+  const thirdDb = authedDb(STUDENT_THIRD);
+
+  // Third student gets declined before project is closed
+  const jReqId = `proj_close_${STUDENT_THIRD}`;
+  await assertSucceeds(
+    thirdDb.collection("joinRequests").doc(jReqId).set(
+      joinRequestDoc("proj_close", STUDENT_OWNER, STUDENT_THIRD, { applicantName: "Third Student" })
+    )
+  );
+  await assertSucceeds(
+    ownerDb.collection("joinRequests").doc(jReqId).update({ status: "declined", updatedAt: pastTime() })
+  );
+
+  // Non-owner member cannot close the project
+  await assertFails(
+    memberDb.collection("projects").doc("proj_close").update({ status: "closed", updatedAt: pastTime() })
+  );
+
+  // Owner closes the project
+  await assertSucceeds(
+    ownerDb.collection("projects").doc("proj_close").update({ status: "closed", updatedAt: pastTime() })
+  );
+
+  // Closed project rejects resubmitting a declined join request
+  await assertFails(
+    thirdDb.collection("joinRequests").doc(jReqId).update({
+      status: "pending",
+      applicantName: "Third Student",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Closed project rejects new join requests
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc("student_fourth").set(studentProfile("student_fourth", "Fourth Student"));
+  });
+  const fourthDb = authedDb("student_fourth");
+  await assertFails(
+    fourthDb.collection("joinRequests").doc("proj_close_student_fourth").set(
+      joinRequestDoc("proj_close", STUDENT_OWNER, "student_fourth", { applicantName: "Fourth Student" })
+    )
+  );
+
+  // Closed project rejects mentor requests
+  await assertFails(
+    ownerDb.collection("mentorRequests").doc(`proj_close_${MENTOR_APPROVED}`).set(
+      mentorRequestDoc("proj_close", STUDENT_OWNER, MENTOR_APPROVED)
+    )
+  );
+});
+

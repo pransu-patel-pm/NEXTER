@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -36,10 +37,13 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material.icons.rounded.Workspaces
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -54,6 +58,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ChatMessage
 import com.example.data.model.Project
 import com.example.data.model.ProjectMember
+import com.example.data.model.ProjectStatus
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskStatus
 import com.example.data.model.UserProfile
@@ -148,6 +155,9 @@ fun WorkspaceScreen(
         onComplete: () -> Unit,
         onError: (String) -> Unit
     ) -> Unit)? = null,
+    onLeaveProject: (Project) -> Unit = {},
+    onRemoveMember: (Project, ProjectMember) -> Unit = { _, _ -> },
+    onCloseProject: (Project) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = NexusTheme.extendedColors
@@ -156,6 +166,9 @@ fun WorkspaceScreen(
     var showAddTaskSheet by remember { mutableStateOf(false) }
     var showFeedbackSheet by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
+    var showCloseConfirm by remember { mutableStateOf(false) }
+    var memberToRemove by remember { mutableStateOf<ProjectMember?>(null) }
 
     val projects = (projectsState as? UiState.Success)?.data.orEmpty()
     val activeProject = remember(projects, activeProjectId) {
@@ -262,14 +275,20 @@ fun WorkspaceScreen(
                     } else {
                         // Header banner with team switcher + roster + Tasks/Chat toggle
                         WorkspaceHeaderCard(
+                            currentUserId = currentProfile.userId,
                             projects = projects,
                             activeProject = activeProject,
                             members = members,
                             selectedSegment = selectedSegment,
                             taskCount = taskCount,
                             messageCount = messageCount,
+                            readOnlyTasks = readOnlyTasks,
+                            isBusy = isBusy,
                             onSelectProject = onSelectProject,
-                            onSegmentSelected = { selectedSegment = it }
+                            onSegmentSelected = { selectedSegment = it },
+                            onLeaveClick = { showLeaveConfirm = true },
+                            onCloseClick = { showCloseConfirm = true },
+                            onRemoveMemberClick = { memberToRemove = it }
                         )
 
                         when (selectedSegment) {
@@ -433,20 +452,122 @@ fun WorkspaceScreen(
             }
         )
     }
+
+    if (showLeaveConfirm && currentProject != null && !readOnlyTasks) {
+        AlertDialog(
+            onDismissRequest = { showLeaveConfirm = false },
+            title = { Text("Leave ${currentProject.title}?") },
+            text = {
+                Text("Any tasks assigned to you will be reassigned to the project owner, and you will lose access to this team's workspace.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveConfirm = false
+                        onLeaveProject(currentProject)
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_leave_project_button")
+                ) {
+                    Text("Leave team")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    val targetMember = memberToRemove
+    if (targetMember != null && currentProject != null && !readOnlyTasks) {
+        AlertDialog(
+            onDismissRequest = { memberToRemove = null },
+            title = { Text("Remove ${targetMember.fullName}?") },
+            text = {
+                Text("Their assigned tasks will be reassigned to you, one seat will reopen, and they will lose access to this workspace.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        memberToRemove = null
+                        onRemoveMember(currentProject, targetMember)
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_remove_member_button")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberToRemove = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showCloseConfirm && currentProject != null && !readOnlyTasks) {
+        AlertDialog(
+            onDismissRequest = { showCloseConfirm = false },
+            title = { Text("Close ${currentProject.title}?") },
+            text = {
+                Text("Closed projects stop accepting new applications and mentorship requests. Existing members keep access to this workspace.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCloseConfirm = false
+                        onCloseProject(currentProject)
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_close_project_button")
+                ) {
+                    Text("Close project")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloseConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun WorkspaceHeaderCard(
+    currentUserId: String,
     projects: List<Project>,
     activeProject: Project,
     members: List<ProjectMember>,
     selectedSegment: WorkspaceSegment,
     taskCount: Int,
     messageCount: Int,
+    readOnlyTasks: Boolean,
+    isBusy: Boolean,
     onSelectProject: (String) -> Unit,
-    onSegmentSelected: (WorkspaceSegment) -> Unit
+    onSegmentSelected: (WorkspaceSegment) -> Unit,
+    onLeaveClick: () -> Unit,
+    onCloseClick: () -> Unit,
+    onRemoveMemberClick: (ProjectMember) -> Unit
 ) {
     val ext = NexusTheme.extendedColors
+    val isOwner = activeProject.ownerId == currentUserId
+    val isClosed = activeProject.projectStatus == ProjectStatus.CLOSED
 
     Box(
         modifier = Modifier
@@ -474,13 +595,34 @@ private fun WorkspaceHeaderCard(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            text = activeProject.title,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = ext.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = activeProject.title,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = ext.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isClosed) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Text(
+                                        text = "Closed",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ext.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = "${activeProject.category} · ${activeProject.filledSeats}/${activeProject.teamSize} members",
                             style = MaterialTheme.typography.bodySmall,
@@ -518,13 +660,23 @@ private fun WorkspaceHeaderCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         items(members, key = { it.userId }) { member ->
+                            val canRemove = !readOnlyTasks && isOwner && member.userId != activeProject.ownerId
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = if (canRemove) {
+                                    Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable(enabled = !isBusy) { onRemoveMemberClick(member) }
+                                        .testTag("remove_member_chip_${member.userId}")
+                                } else {
+                                    Modifier
+                                }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                                    modifier = Modifier.padding(start = 4.dp, end = if (canRemove) 8.dp else 10.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -535,7 +687,58 @@ private fun WorkspaceHeaderCard(
                                         color = ext.textPrimary,
                                         maxLines = 1
                                     )
+                                    if (canRemove) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove ${member.fullName}",
+                                            tint = ext.textSecondary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (!readOnlyTasks) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isOwner && !isClosed) {
+                            OutlinedButton(
+                                onClick = onCloseClick,
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("close_project_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Close project")
+                            }
+                        } else if (!isOwner) {
+                            OutlinedButton(
+                                onClick = onLeaveClick,
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("leave_project_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Leave team")
                             }
                         }
                     }

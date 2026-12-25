@@ -455,7 +455,10 @@ private fun ActiveNexusShell(
                                 onCreateTask = viewModel::createTask,
                                 onUpdateTask = viewModel::updateTask,
                                 onDeleteTask = viewModel::deleteTask,
-                                onSendMessage = viewModel::sendMessage
+                                onSendMessage = viewModel::sendMessage,
+                                onLeaveProject = viewModel::leaveProject,
+                                onRemoveMember = viewModel::removeMember,
+                                onCloseProject = viewModel::closeProject
                             )
                         }
 

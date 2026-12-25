@@ -421,6 +421,7 @@ class NexusRepository(
             requireSignedInUser(userId)
             require(project.id.isNotBlank()) { "Invalid project." }
             require(project.ownerId != userId) { "You cannot apply to your own project." }
+            require(project.projectStatus != ProjectStatus.CLOSED) { "This project is closed and not accepting applications." }
             require(project.hasOpenSeat) { "This project is already full." }
             require(userId !in project.memberUids) { "You are already a member of this project." }
 
@@ -429,24 +430,44 @@ class NexusRepository(
             val cleanPitch = pitchNote.trim()
             require(cleanPitch.length <= 300) { "Pitch note must be 300 characters or fewer." }
 
-            val req = JoinRequest(
-                projectId = project.id,
-                projectTitle = project.title.take(80),
-                ownerId = project.ownerId,
-                applicantId = userId,
-                applicantName = applicantProfile.fullName.trim().take(80),
-                applicantDegree = applicantProfile.degree.trim().take(80),
-                applicantSkills = applicantProfile.skills.take(15),
-                requestedRole = cleanRole,
-                pitchNote = cleanPitch,
-                status = JoinRequestStatus.PENDING.raw
-            )
-            docRef.set(req.toCreateMap()).await()
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                val status = existing.getString("status").orEmpty()
+                if (status != JoinRequestStatus.DECLINED.raw) {
+                    throw IllegalStateException("You already have a $status application for this project.")
+                }
+                docRef.update(
+                    mapOf(
+                        "projectTitle" to project.title.take(80),
+                        "applicantName" to applicantProfile.fullName.trim().take(80),
+                        "applicantDegree" to applicantProfile.degree.trim().take(80),
+                        "applicantSkills" to applicantProfile.skills.take(15),
+                        "requestedRole" to cleanRole,
+                        "pitchNote" to cleanPitch,
+                        "status" to JoinRequestStatus.PENDING.raw,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val req = JoinRequest(
+                    projectId = project.id,
+                    projectTitle = project.title.take(80),
+                    ownerId = project.ownerId,
+                    applicantId = userId,
+                    applicantName = applicantProfile.fullName.trim().take(80),
+                    applicantDegree = applicantProfile.degree.trim().take(80),
+                    applicantSkills = applicantProfile.skills.take(15),
+                    requestedRole = cleanRole,
+                    pitchNote = cleanPitch,
+                    status = JoinRequestStatus.PENDING.raw
+                )
+                docRef.set(req.toCreateMap()).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
             Result.failure(e)
         }
     }
@@ -470,6 +491,7 @@ class NexusRepository(
         val projectRef = db.collection("projects").document(request.projectId)
         val requestRef = db.collection("joinRequests").document(request.id)
         val memberRef = projectRef.collection("members").document(request.applicantId)
+        val applicantUserRef = db.collection("users").document(request.applicantId)
 
         return try {
             requireSignedInUser(ownerId)
@@ -477,6 +499,7 @@ class NexusRepository(
                 // All reads before all writes.
                 val projectSnap = tx.get(projectRef)
                 val reqSnap = tx.get(requestRef)
+                val applicantSnap = tx.get(applicantUserRef)
 
                 if (!projectSnap.exists()) {
                     throw IllegalStateException("Project no longer exists.")
@@ -488,6 +511,10 @@ class NexusRepository(
                 val projectOwnerId = projectSnap.getString("ownerId").orEmpty()
                 if (projectOwnerId != ownerId) {
                     throw IllegalStateException("Only the project owner can accept applications.")
+                }
+                val projectStatus = projectSnap.getString("status").orEmpty()
+                if (projectStatus != ProjectStatus.OPEN.raw) {
+                    throw IllegalStateException("This project is no longer open for new members.")
                 }
                 val reqStatus = reqSnap.getString("status").orEmpty()
                 if (reqStatus != JoinRequestStatus.PENDING.raw) {
@@ -506,6 +533,10 @@ class NexusRepository(
                     throw IllegalStateException("This student is already on the team.")
                 }
 
+                val canonicalApplicantName = applicantSnap.getString("fullName")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: request.applicantName.take(80)
+
                 val newFilled = filledSeats + 1L
                 val newStatus = if (newFilled >= teamSize) ProjectStatus.FULL.raw else ProjectStatus.OPEN.raw
                 val newMemberUids = existingMembers + request.applicantId
@@ -514,7 +545,7 @@ class NexusRepository(
                     projectId = request.projectId,
                     projectOwnerId = ownerId,
                     userId = request.applicantId,
-                    fullName = request.applicantName.take(80),
+                    fullName = canonicalApplicantName,
                     memberRole = "member",
                     assignedRole = request.requestedRole.take(40),
                     joinRequestId = request.id
@@ -565,6 +596,129 @@ class NexusRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, requestRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveProject(memberId: String, project: Project): Result<Unit> =
+        removeMemberInternal(actorId = memberId, project = project, targetUid = memberId)
+
+    suspend fun removeMember(ownerId: String, project: Project, member: ProjectMember): Result<Unit> =
+        removeMemberInternal(actorId = ownerId, project = project, targetUid = member.userId)
+
+    private suspend fun removeMemberInternal(
+        actorId: String,
+        project: Project,
+        targetUid: String
+    ): Result<Unit> {
+        val projectRef = db.collection("projects").document(project.id)
+        val memberRef = projectRef.collection("members").document(targetUid)
+        val ownerUserRef = db.collection("users").document(project.ownerId)
+
+        return try {
+            requireSignedInUser(actorId)
+            require(project.id.isNotBlank()) { "Invalid project." }
+            require(targetUid != project.ownerId) { "The project owner cannot leave or be removed. Close the project instead." }
+            require(actorId == project.ownerId || actorId == targetUid) { "You do not have permission to remove this member." }
+
+            // Collect tasks assigned to targetUid before starting the transaction (Firestore client
+            // transactions cannot run queries inside the lambda).
+            val taskRefs = db.collection("tasks")
+                .whereEqualTo("projectId", project.id)
+                .whereEqualTo("assigneeId", targetUid)
+                .get()
+                .await()
+                .documents
+                .map { it.reference }
+
+            db.runTransaction { tx ->
+                // All reads first.
+                val projectSnap = tx.get(projectRef)
+                val memberSnap = tx.get(memberRef)
+                val ownerSnap = tx.get(ownerUserRef)
+                val taskSnaps = taskRefs.map { tx.get(it) }
+
+                if (!projectSnap.exists()) throw IllegalStateException("Project no longer exists.")
+                val currentOwnerId = projectSnap.getString("ownerId").orEmpty()
+                if (targetUid == currentOwnerId) {
+                    throw IllegalStateException("The project owner cannot leave or be removed.")
+                }
+                if (actorId != currentOwnerId && actorId != targetUid) {
+                    throw IllegalStateException("You do not have permission to remove this member.")
+                }
+
+                @Suppress("UNCHECKED_CAST")
+                val memberUids = (projectSnap.get("memberUids") as? List<String>).orEmpty()
+                if (targetUid !in memberUids) {
+                    throw IllegalStateException("This user is no longer a member of the team.")
+                }
+
+                val filledSeats = projectSnap.getLong("filledSeats") ?: memberUids.size.toLong()
+                val currentStatus = projectSnap.getString("status").orEmpty()
+                val newFilled = filledSeats - 1L
+                val newMemberUids = memberUids.filterNot { it == targetUid }
+                val newStatus = if (currentStatus == ProjectStatus.CLOSED.raw) {
+                    ProjectStatus.CLOSED.raw
+                } else {
+                    ProjectStatus.OPEN.raw
+                }
+
+                val ownerFullName = ownerSnap.getString("fullName")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: projectSnap.getString("ownerName").orEmpty().take(80)
+
+                // All writes after all reads.
+                tx.update(
+                    projectRef,
+                    mapOf(
+                        "filledSeats" to newFilled,
+                        "memberUids" to newMemberUids,
+                        "status" to newStatus,
+                        "lastRemovedMemberId" to targetUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (memberSnap.exists()) {
+                    tx.delete(memberRef)
+                }
+                taskSnaps.forEach { snap ->
+                    if (snap.exists() && snap.getString("assigneeId") == targetUid) {
+                        tx.update(
+                            snap.reference,
+                            mapOf(
+                                "assigneeId" to currentOwnerId,
+                                "assigneeName" to ownerFullName,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, projectRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun closeProject(ownerId: String, projectId: String): Result<Unit> {
+        val projectRef = db.collection("projects").document(projectId)
+        return try {
+            requireSignedInUser(ownerId)
+            require(projectId.isNotBlank()) { "Invalid project." }
+            projectRef.update(
+                mapOf(
+                    "status" to ProjectStatus.CLOSED.raw,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, projectRef.path)
             Result.failure(e)
         }
     }
@@ -835,28 +989,48 @@ class NexusRepository(
         return try {
             requireSignedInUser(ownerId)
             require(project.ownerId == ownerId) { "Only the project owner can request a mentor." }
+            require(project.projectStatus != ProjectStatus.CLOSED) { "Closed projects cannot request a mentor." }
             require(project.mentorUid.isBlank()) { "This project already has an accepted mentor." }
             require(mentor.isApprovedMentor) { "Only approved mentors can be requested." }
             val cleanNote = note.trim()
             require(cleanNote.length <= 300) { "Note must be 300 characters or fewer." }
 
-            val req = MentorRequest(
-                projectId = project.id,
-                projectTitle = project.title.take(80),
-                projectCategory = project.category.take(40),
-                ownerId = ownerId,
-                ownerName = ownerProfile.fullName.trim().take(80),
-                mentorId = mentor.userId,
-                mentorName = mentor.fullName.trim().take(80),
-                note = cleanNote,
-                status = MentorRequestStatus.PENDING.raw
-            )
-            docRef.set(req.toCreateMap()).await()
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                val status = existing.getString("status").orEmpty()
+                if (status != MentorRequestStatus.DECLINED.raw) {
+                    throw IllegalStateException("You already have a $status mentorship request for this project.")
+                }
+                docRef.update(
+                    mapOf(
+                        "projectTitle" to project.title.take(80),
+                        "projectCategory" to project.category.take(40),
+                        "ownerName" to ownerProfile.fullName.trim().take(80),
+                        "mentorName" to mentor.fullName.trim().take(80),
+                        "note" to cleanNote,
+                        "status" to MentorRequestStatus.PENDING.raw,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val req = MentorRequest(
+                    projectId = project.id,
+                    projectTitle = project.title.take(80),
+                    projectCategory = project.category.take(40),
+                    ownerId = ownerId,
+                    ownerName = ownerProfile.fullName.trim().take(80),
+                    mentorId = mentor.userId,
+                    mentorName = mentor.fullName.trim().take(80),
+                    note = cleanNote,
+                    status = MentorRequestStatus.PENDING.raw
+                )
+                docRef.set(req.toCreateMap()).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
             Result.failure(e)
         }
     }
@@ -879,12 +1053,14 @@ class NexusRepository(
     suspend fun acceptMentorRequest(mentorId: String, request: MentorRequest): Result<Unit> {
         val projectRef = db.collection("projects").document(request.projectId)
         val requestRef = db.collection("mentorRequests").document(request.id)
+        val mentorUserRef = db.collection("users").document(mentorId)
         return try {
             requireSignedInUser(mentorId)
             db.runTransaction { tx ->
                 // All reads before writes.
                 val projectSnap = tx.get(projectRef)
                 val reqSnap = tx.get(requestRef)
+                val mentorSnap = tx.get(mentorUserRef)
 
                 if (!projectSnap.exists()) throw IllegalStateException("Project no longer exists.")
                 if (!reqSnap.exists()) throw IllegalStateException("Mentorship request no longer exists.")
@@ -896,17 +1072,24 @@ class NexusRepository(
                 if (reqSnap.getString("status") != MentorRequestStatus.PENDING.raw) {
                     throw IllegalStateException("This request has already been reviewed.")
                 }
+                if (projectSnap.getString("status") == ProjectStatus.CLOSED.raw) {
+                    throw IllegalStateException("This project has been closed.")
+                }
                 val existingMentor = projectSnap.getString("mentorUid").orEmpty()
                 if (existingMentor.isNotBlank()) {
                     throw IllegalStateException("This project already has a mentor.")
                 }
+
+                val canonicalMentorName = mentorSnap.getString("fullName")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: request.mentorName.take(80)
 
                 // Atomic writes: attach mentorUid on project + mark request accepted.
                 tx.update(
                     projectRef,
                     mapOf(
                         "mentorUid" to mentorId,
-                        "mentorName" to request.mentorName.take(80),
+                        "mentorName" to canonicalMentorName,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )

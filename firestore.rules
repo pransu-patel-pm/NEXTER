@@ -81,6 +81,12 @@ service cloud.firestore {
       return isStudentUser() || isApprovedMentorUser();
     }
 
+    function matchesProfileName(uid, name) {
+      return userExists(uid) &&
+             name is string &&
+             name == userData(uid).fullName;
+    }
+
     function projectExists(projectId) {
       return exists(/databases/$(database)/documents/projects/$(projectId));
     }
@@ -166,9 +172,34 @@ service cloud.firestore {
              incoming().ownerId == request.auth.uid &&
              projectExists(incoming().projectId) &&
              project.ownerId == request.auth.uid &&
+             project.status != 'closed' &&
              !('mentorUid' in project) &&
              isApprovedMentorId(incoming().mentorId) &&
+             matchesProfileName(request.auth.uid, incoming().ownerName) &&
+             matchesProfileName(incoming().mentorId, incoming().mentorName) &&
              incoming().status == 'pending';
+    }
+
+    function isValidMentorRequestResubmit() {
+      let project = projectData(existing().projectId);
+      return existing().ownerId == request.auth.uid &&
+             existing().status == 'declined' &&
+             incoming().status == 'pending' &&
+             incoming().projectId == existing().projectId &&
+             incoming().ownerId == existing().ownerId &&
+             incoming().mentorId == existing().mentorId &&
+             incoming().createdAt == existing().createdAt &&
+             projectExists(existing().projectId) &&
+             project.ownerId == request.auth.uid &&
+             project.status != 'closed' &&
+             !('mentorUid' in project) &&
+             isApprovedMentorId(existing().mentorId) &&
+             matchesProfileName(request.auth.uid, incoming().ownerName) &&
+             matchesProfileName(existing().mentorId, incoming().mentorName) &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'projectTitle', 'projectCategory', 'ownerName', 'mentorName',
+               'note', 'status', 'updatedAt'
+             ]);
     }
 
     function isValidMentorRequestAccept() {
@@ -176,24 +207,24 @@ service cloud.firestore {
       let projectAfter = getAfter(/databases/$(database)/documents/projects/$(existing().projectId)).data;
       return incoming().status == 'accepted' &&
              !('mentorUid' in projectBefore) &&
+             projectBefore.status != 'closed' &&
              projectAfter.mentorUid == request.auth.uid &&
-             projectAfter.get('mentorName', '') == existing().mentorName;
+             matchesProfileName(request.auth.uid, projectAfter.get('mentorName', ''));
     }
 
-    function isValidProjectMentorAcceptUpdate(projectId) {
-      let reqId = projectId + '_' + request.auth.uid;
-      let reqBefore = get(/databases/$(database)/documents/mentorRequests/$(reqId)).data;
-      let reqAfter = getAfter(/databases/$(database)/documents/mentorRequests/$(reqId)).data;
-      return isApprovedMentorUser() &&
+    function isValidProjectMentorAcceptUpdate(projectId, keys) {
+      return keys.hasOnly(['mentorUid', 'mentorName', 'updatedAt']) &&
+             ('mentorUid' in incoming()) &&
+             isApprovedMentorUser() &&
+             existing().status != 'closed' &&
              !('mentorUid' in existing()) &&
              incoming().mentorUid == request.auth.uid &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['mentorUid', 'mentorName', 'updatedAt']) &&
-             exists(/databases/$(database)/documents/mentorRequests/$(reqId)) &&
-             reqBefore.projectId == projectId &&
-             reqBefore.mentorId == request.auth.uid &&
-             reqBefore.status == 'pending' &&
-             reqAfter.status == 'accepted' &&
-             incoming().get('mentorName', '') == reqBefore.mentorName;
+             matchesProfileName(request.auth.uid, incoming().get('mentorName', '')) &&
+             exists(/databases/$(database)/documents/mentorRequests/$(projectId + '_' + request.auth.uid)) &&
+             get(/databases/$(database)/documents/mentorRequests/$(projectId + '_' + request.auth.uid)).data.projectId == projectId &&
+             get(/databases/$(database)/documents/mentorRequests/$(projectId + '_' + request.auth.uid)).data.mentorId == request.auth.uid &&
+             get(/databases/$(database)/documents/mentorRequests/$(projectId + '_' + request.auth.uid)).data.status == 'pending' &&
+             getAfter(/databases/$(database)/documents/mentorRequests/$(projectId + '_' + request.auth.uid)).data.status == 'accepted';
     }
 
     function isValidUserProfile(data, userId) {
@@ -226,34 +257,76 @@ service cloud.firestore {
              data.memberUids is list &&
              data.memberUids.size() == data.filledSeats &&
              data.ownerId in data.memberUids &&
-             data.status in ['open', 'full'] &&
-             ((data.filledSeats < data.teamSize && data.status == 'open') ||
+             data.status in ['open', 'full', 'closed'] &&
+             (data.status == 'closed' ||
+              (data.filledSeats < data.teamSize && data.status == 'open') ||
               (data.filledSeats == data.teamSize && data.status == 'full')) &&
              (!('lastJoinedMemberId' in data) || (data.lastJoinedMemberId is string && isValidId(data.lastJoinedMemberId))) &&
+             (!('lastRemovedMemberId' in data) || (data.lastRemovedMemberId is string && isValidId(data.lastRemovedMemberId))) &&
              (!('mentorUid' in data) || (data.mentorUid is string && isValidId(data.mentorUid))) &&
              (!('mentorName' in data) || (data.mentorName is string && data.mentorName.size() >= 1 && data.mentorName.size() <= 80)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidProjectAcceptUpdate(projectId) {
-      return existing().ownerId == request.auth.uid &&
+    function isValidProjectAcceptUpdate(projectId, keys) {
+      return keys.hasOnly(['filledSeats', 'memberUids', 'status', 'lastJoinedMemberId', 'updatedAt']) &&
+             ('lastJoinedMemberId' in incoming()) &&
+             existing().ownerId == request.auth.uid &&
              existing().filledSeats < existing().teamSize &&
              existing().status == 'open' &&
              incoming().filledSeats == existing().filledSeats + 1 &&
              incoming().memberUids.size() == existing().memberUids.size() + 1 &&
              incoming().memberUids.hasAll(existing().memberUids) &&
-             ('lastJoinedMemberId' in incoming()) &&
              incoming().lastJoinedMemberId != request.auth.uid &&
              !(incoming().lastJoinedMemberId in existing().memberUids) &&
              incoming().lastJoinedMemberId in incoming().memberUids &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['filledSeats', 'memberUids', 'status', 'lastJoinedMemberId', 'updatedAt']) &&
+             isStudentUser() &&
              existsAfter(/databases/$(database)/documents/projects/$(projectId)/members/$(incoming().lastJoinedMemberId));
     }
 
-    function isValidProjectEditUpdate() {
-      return existing().ownerId == request.auth.uid &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'brief', 'category', 'openRoles', 'beginnerFriendly', 'updatedAt']);
+    function isValidProjectRemoveMemberUpdate(projectId, keys) {
+      return keys.hasOnly(['filledSeats', 'memberUids', 'status', 'lastRemovedMemberId', 'updatedAt']) &&
+             ('lastRemovedMemberId' in incoming()) &&
+             incoming().lastRemovedMemberId != existing().ownerId &&
+             (request.auth.uid == existing().ownerId || request.auth.uid == incoming().lastRemovedMemberId) &&
+             incoming().lastRemovedMemberId in existing().memberUids &&
+             !(incoming().lastRemovedMemberId in incoming().memberUids) &&
+             incoming().filledSeats == existing().filledSeats - 1 &&
+             incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+             existing().memberUids.hasAll(incoming().memberUids) &&
+             incoming().status == (existing().status == 'closed' ? 'closed' : 'open') &&
+             isStudentUser() &&
+             !existsAfter(/databases/$(database)/documents/projects/$(projectId)/members/$(incoming().lastRemovedMemberId));
+    }
+
+    function isValidProjectCloseUpdate(keys) {
+      return keys.hasOnly(['status', 'updatedAt']) &&
+             existing().ownerId == request.auth.uid &&
+             existing().status != 'closed' &&
+             incoming().status == 'closed' &&
+             isStudentUser();
+    }
+
+    function isValidProjectEditUpdate(keys) {
+      return keys.hasOnly(['title', 'brief', 'category', 'openRoles', 'beginnerFriendly', 'updatedAt']) &&
+             existing().ownerId == request.auth.uid &&
+             isStudentUser();
+    }
+
+    function isValidProjectUpdate(projectId) {
+      let keys = request.resource.data.diff(resource.data).affectedKeys();
+      return request.resource.data.ownerId == resource.data.ownerId &&
+             request.resource.data.teamSize == resource.data.teamSize &&
+             request.resource.data.createdAt == resource.data.createdAt &&
+             (
+               isValidProjectEditUpdate(keys) ||
+               isValidProjectCloseUpdate(keys) ||
+               isValidProjectAcceptUpdate(projectId, keys) ||
+               isValidProjectRemoveMemberUpdate(projectId, keys) ||
+               isValidProjectMentorAcceptUpdate(projectId, keys)
+             ) &&
+             isValidProject(request.resource.data);
     }
 
     function isValidProjectMember(data, projectId, memberId) {
@@ -272,6 +345,7 @@ service cloud.firestore {
       return memberId == request.auth.uid &&
              incoming().memberRole == 'owner' &&
              incoming().projectOwnerId == request.auth.uid &&
+             matchesProfileName(memberId, incoming().fullName) &&
              !('joinRequestId' in incoming()) &&
              projectAfter.ownerId == request.auth.uid &&
              projectAfter.filledSeats == 1;
@@ -284,9 +358,11 @@ service cloud.firestore {
       let reqAfter = getAfter(/databases/$(database)/documents/joinRequests/$(incoming().joinRequestId)).data;
       return memberId != request.auth.uid &&
              incoming().memberRole == 'member' &&
+             matchesProfileName(memberId, incoming().fullName) &&
              ('joinRequestId' in incoming()) &&
              incoming().joinRequestId == projectId + '_' + memberId &&
              projectBefore.ownerId == request.auth.uid &&
+             projectBefore.status == 'open' &&
              incoming().projectOwnerId == request.auth.uid &&
              projectBefore.filledSeats < projectBefore.teamSize &&
              projectAfter.filledSeats == projectBefore.filledSeats + 1 &&
@@ -320,6 +396,7 @@ service cloud.firestore {
       let project = get(/databases/$(database)/documents/projects/$(incoming().projectId)).data;
       return requestId == incoming().projectId + '_' + request.auth.uid &&
              incoming().applicantId == request.auth.uid &&
+             matchesProfileName(request.auth.uid, incoming().applicantName) &&
              incoming().ownerId == project.ownerId &&
              project.ownerId != request.auth.uid &&
              project.status == 'open' &&
@@ -329,10 +406,32 @@ service cloud.firestore {
              incoming().status == 'pending';
     }
 
+    function isValidJoinRequestResubmit() {
+      let project = projectData(existing().projectId);
+      return existing().applicantId == request.auth.uid &&
+             existing().status == 'declined' &&
+             incoming().status == 'pending' &&
+             incoming().projectId == existing().projectId &&
+             incoming().ownerId == existing().ownerId &&
+             incoming().applicantId == existing().applicantId &&
+             incoming().createdAt == existing().createdAt &&
+             project.ownerId != request.auth.uid &&
+             project.status == 'open' &&
+             project.filledSeats < project.teamSize &&
+             !(request.auth.uid in project.memberUids) &&
+             incoming().requestedRole in project.openRoles &&
+             matchesProfileName(request.auth.uid, incoming().applicantName) &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'projectTitle', 'applicantName', 'applicantDegree', 'applicantSkills',
+               'requestedRole', 'pitchNote', 'status', 'updatedAt'
+             ]);
+    }
+
     function isValidJoinRequestAccept() {
       let projectBefore = get(/databases/$(database)/documents/projects/$(existing().projectId)).data;
       let projectAfter = getAfter(/databases/$(database)/documents/projects/$(existing().projectId)).data;
       return incoming().status == 'accepted' &&
+             projectBefore.status == 'open' &&
              projectBefore.filledSeats < projectBefore.teamSize &&
              projectAfter.filledSeats == projectBefore.filledSeats + 1 &&
              existsAfter(/databases/$(database)/documents/projects/$(existing().projectId)/members/$(existing().applicantId));
@@ -342,7 +441,8 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isActiveUser());
 
-      allow list: if isSignedIn() &&
+      // Only students with a profile and approved mentors may list approved mentors.
+      allow list: if isActiveUser() &&
                      resource.data.role == 'mentor' &&
                      resource.data.approvalStatus == 'approved';
 
@@ -383,8 +483,8 @@ service cloud.firestore {
     match /projects/{projectId} {
       allow get: if isValidId(projectId) && isActiveUser();
 
-      // Shared catalog of open/full projects; participants and accepted mentors can also query directly.
-      allow list: if isSignedIn() &&
+      // Only students with a profile and approved mentors may list projects.
+      allow list: if isActiveUser() &&
                      (resource.data.status in ['open', 'full'] ||
                       request.auth.uid in resource.data.memberUids ||
                       resource.data.mentorUid == request.auth.uid);
@@ -393,10 +493,12 @@ service cloud.firestore {
                        isValidId(projectId) &&
                        isValidProject(incoming()) &&
                        incoming().ownerId == request.auth.uid &&
+                       matchesProfileName(request.auth.uid, incoming().ownerName) &&
                        incoming().filledSeats == 1 &&
                        incoming().status == 'open' &&
                        incoming().memberUids == [request.auth.uid] &&
                        !('lastJoinedMemberId' in incoming()) &&
+                       !('lastRemovedMemberId' in incoming()) &&
                        incoming().keys().hasAll([
                          'ownerId', 'ownerName', 'title', 'brief', 'category',
                          'openRoles', 'teamSize', 'filledSeats', 'beginnerFriendly',
@@ -410,14 +512,7 @@ service cloud.firestore {
                        existsAfter(/databases/$(database)/documents/projects/$(projectId)/members/$(request.auth.uid));
 
       allow update: if isValidId(projectId) &&
-                       isValidProject(incoming()) &&
-                       incoming().ownerId == existing().ownerId &&
-                       incoming().teamSize == existing().teamSize &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         (isStudentUser() && (isValidProjectEditUpdate() || isValidProjectAcceptUpdate(projectId))) ||
-                         isValidProjectMentorAcceptUpdate(projectId)
-                       );
+                       isValidProjectUpdate(projectId);
 
       allow delete: if false;
 
@@ -436,7 +531,16 @@ service cloud.firestore {
                          (isValidOwnerMemberCreate(projectId, memberId) || isValidAcceptedMemberCreate(projectId, memberId));
 
         allow update: if false;
-        allow delete: if false;
+
+        // Member can leave, or owner can remove a non-owner member, atomically with updating project seats/memberUids.
+        allow delete: if isValidId(projectId) &&
+                         isValidId(memberId) &&
+                         projectExists(projectId) &&
+                         memberId != projectData(projectId).ownerId &&
+                         (request.auth.uid == projectData(projectId).ownerId || request.auth.uid == memberId) &&
+                         getAfter(/databases/$(database)/documents/projects/$(projectId)).data.filledSeats ==
+                           projectData(projectId).filledSeats - 1 &&
+                         !(memberId in getAfter(/databases/$(database)/documents/projects/$(projectId)).data.memberUids);
       }
     }
 
@@ -456,18 +560,23 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['projectId', 'projectTitle', 'ownerId', 'applicantId', 'applicantName', 'applicantDegree', 'applicantSkills', 'requestedRole', 'pitchNote', 'status', 'createdAt', 'updatedAt']) &&
                        isValidJoinRequestCreate(requestId);
 
-      // Only the project owner can accept (atomically with member + seat increment) or decline a pending request.
+      // Owner can accept/decline pending requests; declined applicant can resubmit (declined -> pending).
       allow update: if isStudentUser() &&
                        isValidId(requestId) &&
                        isValidJoinRequest(incoming()) &&
-                       existing().ownerId == request.auth.uid &&
-                       existing().status == 'pending' &&
-                       incoming().projectId == existing().projectId &&
-                       incoming().ownerId == existing().ownerId &&
-                       incoming().applicantId == existing().applicantId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
-                       (incoming().status == 'declined' || isValidJoinRequestAccept());
+                       (
+                         (
+                           existing().ownerId == request.auth.uid &&
+                           existing().status == 'pending' &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().ownerId == existing().ownerId &&
+                           incoming().applicantId == existing().applicantId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                           (incoming().status == 'declined' || isValidJoinRequestAccept())
+                         ) ||
+                         isValidJoinRequestResubmit()
+                       );
 
       // Applicant can withdraw their own pending request.
       allow delete: if isSignedIn() &&
@@ -486,7 +595,9 @@ service cloud.firestore {
                        isValidTask(incoming()) &&
                        isProjectTeamMember(incoming().projectId) &&
                        incoming().createdById == request.auth.uid &&
+                       matchesProfileName(request.auth.uid, incoming().createdByName) &&
                        incoming().assigneeId in projectData(incoming().projectId).memberUids &&
+                       matchesProfileName(incoming().assigneeId, incoming().assigneeName) &&
                        incoming().status == 'todo' &&
                        incoming().keys().hasAll([
                          'projectId', 'title', 'assigneeId', 'assigneeName',
@@ -505,6 +616,7 @@ service cloud.firestore {
                        incoming().createdByName == existing().createdByName &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().assigneeId in projectData(existing().projectId).memberUids &&
+                       matchesProfileName(incoming().assigneeId, incoming().assigneeName) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'description', 'assigneeId', 'assigneeName',
                          'status', 'evidenceLink', 'updatedAt'
@@ -526,6 +638,7 @@ service cloud.firestore {
                        isValidMessage(incoming()) &&
                        isProjectParticipant(incoming().projectId) &&
                        incoming().senderId == request.auth.uid &&
+                       matchesProfileName(request.auth.uid, incoming().senderName) &&
                        incoming().senderRole == userData(request.auth.uid).role &&
                        (
                          !('messageType' in incoming()) ||
@@ -565,18 +678,23 @@ service cloud.firestore {
                        ]) &&
                        isValidMentorRequestCreate(requestId);
 
-      // Only the target approved mentor can accept (atomically setting project.mentorUid) or decline.
-      allow update: if isApprovedMentorUser() &&
-                       isValidId(requestId) &&
+      // Target approved mentor can accept/decline pending requests; owner can resubmit declined -> pending.
+      allow update: if isValidId(requestId) &&
                        isValidMentorRequest(incoming()) &&
-                       existing().mentorId == request.auth.uid &&
-                       existing().status == 'pending' &&
-                       incoming().projectId == existing().projectId &&
-                       incoming().ownerId == existing().ownerId &&
-                       incoming().mentorId == existing().mentorId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
-                       (incoming().status == 'declined' || isValidMentorRequestAccept());
+                       (
+                         (
+                           isApprovedMentorUser() &&
+                           existing().mentorId == request.auth.uid &&
+                           existing().status == 'pending' &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().ownerId == existing().ownerId &&
+                           incoming().mentorId == existing().mentorId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                           (incoming().status == 'declined' || isValidMentorRequestAccept())
+                         ) ||
+                         (isStudentUser() && isValidMentorRequestResubmit())
+                       );
 
       // Project owner can cancel their own pending mentor request.
       allow delete: if isSignedIn() &&

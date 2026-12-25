@@ -613,6 +613,42 @@ class NexusViewModel(
         }
     }
 
+    fun leaveProject(project: Project) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.leaveProject(currentUserId, project)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = { _snackbarEvents.tryEmit("Left ${project.title}") },
+                onFailure = { err -> _snackbarEvents.tryEmit(friendlyErrorMessage(err, "Could not leave project.")) }
+            )
+        }
+    }
+
+    fun removeMember(project: Project, member: ProjectMember) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.removeMember(currentUserId, project, member)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = { _snackbarEvents.tryEmit("Removed ${member.fullName} from ${project.title}") },
+                onFailure = { err -> _snackbarEvents.tryEmit(friendlyErrorMessage(err, "Could not remove member.")) }
+            )
+        }
+    }
+
+    fun closeProject(project: Project) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.closeProject(currentUserId, project.id)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = { _snackbarEvents.tryEmit("Closed ${project.title}") },
+                onFailure = { err -> _snackbarEvents.tryEmit(friendlyErrorMessage(err, "Could not close project.")) }
+            )
+        }
+    }
+
     // ==================== STEP 3 ACTIONS ====================
 
     fun createTask(

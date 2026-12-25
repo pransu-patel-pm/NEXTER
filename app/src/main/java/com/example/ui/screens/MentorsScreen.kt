@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.MentorRequest
 import com.example.data.model.MentorRequestStatus
 import com.example.data.model.Project
+import com.example.data.model.ProjectStatus
 import com.example.data.model.UserProfile
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.InitialsAvatar
@@ -99,7 +100,11 @@ fun MentorsScreen(
 
     val eligibleProjects = remember(myProjectsState, currentProfile.userId) {
         (myProjectsState as? UiState.Success)?.data
-            ?.filter { it.ownerId == currentProfile.userId && it.mentorUid.isBlank() }
+            ?.filter {
+                it.ownerId == currentProfile.userId &&
+                    it.mentorUid.isBlank() &&
+                    it.projectStatus != ProjectStatus.CLOSED
+            }
             .orEmpty()
     }
     val sentRequests = (sentRequestsState as? UiState.Success)?.data.orEmpty()
@@ -568,7 +573,7 @@ private fun RequestMentorBottomSheet(
 
     val availableProjects = remember(eligibleProjects, sentRequests, mentor.userId) {
         val alreadyRequested = sentRequests
-            .filter { it.mentorId == mentor.userId }
+            .filter { it.mentorId == mentor.userId && it.decisionStatus != MentorRequestStatus.DECLINED }
             .map { it.projectId }
             .toSet()
         eligibleProjects.filter { it.id !in alreadyRequested }

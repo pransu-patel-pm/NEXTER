@@ -675,11 +675,24 @@ private fun ProjectCard(
                     }
 
                     existingRequest?.decisionStatus == JoinRequestStatus.DECLINED -> {
-                        StatusBadge(
-                            label = "Declined",
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = ext.textSecondary
-                        )
+                        if (project.hasOpenSeat) {
+                            OutlinedButton(
+                                onClick = onApplyClick,
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("reapply_project_button_${project.id}")
+                            ) {
+                                Text("Apply again")
+                            }
+                        } else {
+                            StatusBadge(
+                                label = "Declined",
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = ext.textSecondary
+                            )
+                        }
                     }
 
                     !project.hasOpenSeat -> {
@@ -689,7 +702,7 @@ private fun ProjectCard(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.height(48.dp)
                         ) {
-                            Text("Full")
+                            Text(project.projectStatus.label)
                         }
                     }
 
@@ -718,6 +731,19 @@ private fun ProjectCard(
                         text = "Requested · ${existingRequest.requestedRole}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            } else if (existingRequest?.decisionStatus == JoinRequestStatus.DECLINED) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Previously declined · ${existingRequest.requestedRole}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.textSecondary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
