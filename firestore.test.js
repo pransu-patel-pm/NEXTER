@@ -1089,3 +1089,413 @@ test("Fix 4: Owner can close a project; closed projects block applications, resu
   );
 });
 
+// ================= REJOIN & RENAME BUG FIX TESTS =================
+
+test("Bug 1: Leave then rejoin an open project (reusing accepted joinRequest with seat and permission checks)", async () => {
+  await seedUsers();
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const applicantDb = authedDb(STUDENT_APPLICANT);
+
+  // Create open 2-seat project
+  const createBatch = ownerDb.batch();
+  createBatch.set(ownerDb.collection("projects").doc("proj_rejoin_leave"), projectDoc(STUDENT_OWNER, { teamSize: 2, filledSeats: 1 }));
+  createBatch.set(ownerDb.collection("projects").doc("proj_rejoin_leave").collection("members").doc(STUDENT_OWNER), ownerMemberDoc("proj_rejoin_leave", STUDENT_OWNER));
+  await assertSucceeds(createBatch.commit());
+
+  // Apply and accept
+  const reqId = `proj_rejoin_leave_${STUDENT_APPLICANT}`;
+  await assertSucceeds(
+    applicantDb.collection("joinRequests").doc(reqId).set(
+      joinRequestDoc("proj_rejoin_leave", STUDENT_OWNER, STUDENT_APPLICANT)
+    )
+  );
+  const accept1 = ownerDb.batch();
+  accept1.update(ownerDb.collection("projects").doc("proj_rejoin_leave"), {
+    filledSeats: 2,
+    memberUids: [STUDENT_OWNER, STUDENT_APPLICANT],
+    status: "full",
+    lastJoinedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  accept1.set(ownerDb.collection("projects").doc("proj_rejoin_leave").collection("members").doc(STUDENT_APPLICANT), {
+    projectId: "proj_rejoin_leave",
+    projectOwnerId: STUDENT_OWNER,
+    userId: STUDENT_APPLICANT,
+    fullName: "Applicant Student",
+    memberRole: "member",
+    assignedRole: "Android Dev",
+    joinRequestId: reqId,
+    joinedAt: pastTime(),
+  });
+  accept1.update(ownerDb.collection("joinRequests").doc(reqId), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(accept1.commit());
+
+  // While still a member, CANNOT resubmit accepted request
+  await assertFails(
+    applicantDb.collection("joinRequests").doc(reqId).update({
+      status: "pending",
+      requestedRole: "UI/UX",
+      pitchNote: "Should fail while still on team",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Member leaves atomically (project reopens 1/2)
+  const leaveBatch = applicantDb.batch();
+  leaveBatch.update(applicantDb.collection("projects").doc("proj_rejoin_leave"), {
+    filledSeats: 1,
+    memberUids: [STUDENT_OWNER],
+    status: "open",
+    lastRemovedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  leaveBatch.delete(applicantDb.collection("projects").doc("proj_rejoin_leave").collection("members").doc(STUDENT_APPLICANT));
+  await assertSucceeds(leaveBatch.commit());
+
+  // After leaving, former member CAN reapply (accepted -> pending) with seat/role/permission checks
+  await assertSucceeds(
+    applicantDb.collection("joinRequests").doc(reqId).update({
+      status: "pending",
+      applicantName: "Applicant Student",
+      requestedRole: "UI/UX",
+      pitchNote: "Ready to rejoin for UI polish.",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Owner accepts again atomically
+  const accept2 = ownerDb.batch();
+  accept2.update(ownerDb.collection("projects").doc("proj_rejoin_leave"), {
+    filledSeats: 2,
+    memberUids: [STUDENT_OWNER, STUDENT_APPLICANT],
+    status: "full",
+    lastJoinedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  accept2.set(ownerDb.collection("projects").doc("proj_rejoin_leave").collection("members").doc(STUDENT_APPLICANT), {
+    projectId: "proj_rejoin_leave",
+    projectOwnerId: STUDENT_OWNER,
+    userId: STUDENT_APPLICANT,
+    fullName: "Applicant Student",
+    memberRole: "member",
+    assignedRole: "UI/UX",
+    joinRequestId: reqId,
+    joinedAt: pastTime(),
+  });
+  accept2.update(ownerDb.collection("joinRequests").doc(reqId), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(accept2.commit());
+});
+
+test("Bug 1: Remove then rejoin an open project (blocked if full or closed)", async () => {
+  await seedUsers();
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const applicantDb = authedDb(STUDENT_APPLICANT);
+  const thirdDb = authedDb(STUDENT_THIRD);
+
+  // Create open 2-seat project
+  const createBatch = ownerDb.batch();
+  createBatch.set(ownerDb.collection("projects").doc("proj_rejoin_rem"), projectDoc(STUDENT_OWNER, { teamSize: 2, filledSeats: 1 }));
+  createBatch.set(ownerDb.collection("projects").doc("proj_rejoin_rem").collection("members").doc(STUDENT_OWNER), ownerMemberDoc("proj_rejoin_rem", STUDENT_OWNER));
+  await assertSucceeds(createBatch.commit());
+
+  const reqId = `proj_rejoin_rem_${STUDENT_APPLICANT}`;
+  await assertSucceeds(
+    applicantDb.collection("joinRequests").doc(reqId).set(
+      joinRequestDoc("proj_rejoin_rem", STUDENT_OWNER, STUDENT_APPLICANT)
+    )
+  );
+  const accept1 = ownerDb.batch();
+  accept1.update(ownerDb.collection("projects").doc("proj_rejoin_rem"), {
+    filledSeats: 2,
+    memberUids: [STUDENT_OWNER, STUDENT_APPLICANT],
+    status: "full",
+    lastJoinedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  accept1.set(ownerDb.collection("projects").doc("proj_rejoin_rem").collection("members").doc(STUDENT_APPLICANT), {
+    projectId: "proj_rejoin_rem",
+    projectOwnerId: STUDENT_OWNER,
+    userId: STUDENT_APPLICANT,
+    fullName: "Applicant Student",
+    memberRole: "member",
+    assignedRole: "Android Dev",
+    joinRequestId: reqId,
+    joinedAt: pastTime(),
+  });
+  accept1.update(ownerDb.collection("joinRequests").doc(reqId), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(accept1.commit());
+
+  // Owner removes member atomically
+  const removeBatch = ownerDb.batch();
+  removeBatch.update(ownerDb.collection("projects").doc("proj_rejoin_rem"), {
+    filledSeats: 1,
+    memberUids: [STUDENT_OWNER],
+    status: "open",
+    lastRemovedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  removeBatch.delete(ownerDb.collection("projects").doc("proj_rejoin_rem").collection("members").doc(STUDENT_APPLICANT));
+  await assertSucceeds(removeBatch.commit());
+
+  // Wrong user cannot resubmit the removed member's accepted joinRequest
+  await assertFails(
+    thirdDb.collection("joinRequests").doc(reqId).update({
+      status: "pending",
+      pitchNote: "Not my request",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // If project becomes full via another member, removed member cannot reapply
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("projects").doc("proj_rejoin_rem").update({
+      filledSeats: 2,
+      memberUids: [STUDENT_OWNER, STUDENT_THIRD],
+      status: "full",
+    });
+  });
+  await assertFails(
+    applicantDb.collection("joinRequests").doc(reqId).update({
+      status: "pending",
+      requestedRole: "Android Dev",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Once a seat opens again, removed member CAN reapply and rejoin
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("projects").doc("proj_rejoin_rem").update({
+      filledSeats: 1,
+      memberUids: [STUDENT_OWNER],
+      status: "open",
+    });
+  });
+  await assertSucceeds(
+    applicantDb.collection("joinRequests").doc(reqId).update({
+      status: "pending",
+      applicantName: "Applicant Student",
+      requestedRole: "Android Dev",
+      pitchNote: "Reapplying after seat reopened.",
+      updatedAt: pastTime(),
+    })
+  );
+
+  const accept2 = ownerDb.batch();
+  accept2.update(ownerDb.collection("projects").doc("proj_rejoin_rem"), {
+    filledSeats: 2,
+    memberUids: [STUDENT_OWNER, STUDENT_APPLICANT],
+    status: "full",
+    lastJoinedMemberId: STUDENT_APPLICANT,
+    updatedAt: pastTime(),
+  });
+  accept2.set(ownerDb.collection("projects").doc("proj_rejoin_rem").collection("members").doc(STUDENT_APPLICANT), {
+    projectId: "proj_rejoin_rem",
+    projectOwnerId: STUDENT_OWNER,
+    userId: STUDENT_APPLICANT,
+    fullName: "Applicant Student",
+    memberRole: "member",
+    assignedRole: "Android Dev",
+    joinRequestId: reqId,
+    joinedAt: pastTime(),
+  });
+  accept2.update(ownerDb.collection("joinRequests").doc(reqId), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(accept2.commit());
+});
+
+test("Bug 2: Rename profile then update an existing task without changing assignee", async () => {
+  await seedUsers();
+  await seedProjectWithMembersAndMentor("proj_rename_task", null);
+
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const memberDb = authedDb(STUDENT_APPLICANT);
+
+  // Create task assigned to "Applicant Student"
+  await assertSucceeds(
+    ownerDb.collection("tasks").doc("t_ren").set(
+      taskDoc("proj_rename_task", STUDENT_OWNER, STUDENT_APPLICANT)
+    )
+  );
+
+  // Assignee renames their profile
+  await assertSucceeds(
+    memberDb.collection("users").doc(STUDENT_APPLICANT).update({
+      fullName: "Applicant Renamed",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Updating task status WITHOUT changing assignee succeeds even though stored assigneeName is old
+  await assertSucceeds(
+    memberDb.collection("tasks").doc("t_ren").update({
+      status: "in_progress",
+      evidenceLink: "https://github.com/example/repo/pull/2",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Sending the unchanged assigneeId + unchanged old assigneeName also succeeds
+  await assertSucceeds(
+    ownerDb.collection("tasks").doc("t_ren").update({
+      title: "Updated title",
+      assigneeId: STUDENT_APPLICANT,
+      assigneeName: "Applicant Student",
+      status: "done",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Changing assigneeName to a spoofed name that doesn't match the new profile name FAILS
+  await assertFails(
+    ownerDb.collection("tasks").doc("t_ren").update({
+      assigneeId: STUDENT_APPLICANT,
+      assigneeName: "Wrong Name",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Changing assigneeName to the new canonical profile name SUCCEEDS
+  await assertSucceeds(
+    ownerDb.collection("tasks").doc("t_ren").update({
+      assigneeId: STUDENT_APPLICANT,
+      assigneeName: "Applicant Renamed",
+      updatedAt: pastTime(),
+    })
+  );
+});
+
+test("Bug 2: Rename profile then accept an older pending application using current profile name", async () => {
+  await seedUsers();
+  await seedProjectWithMembersAndMentor("proj_rename_acc", null);
+
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const thirdDb = authedDb(STUDENT_THIRD);
+
+  // Third student applies with their original name "Third Student"
+  const reqId = `proj_rename_acc_${STUDENT_THIRD}`;
+  await assertSucceeds(
+    thirdDb.collection("joinRequests").doc(reqId).set(
+      joinRequestDoc("proj_rename_acc", STUDENT_OWNER, STUDENT_THIRD, { applicantName: "Third Student" })
+    )
+  );
+
+  // Third student renames their profile before the owner reviews the application
+  await assertSucceeds(
+    thirdDb.collection("users").doc(STUDENT_THIRD).update({
+      fullName: "Third Renamed",
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Accepting with the stale name fails
+  const staleAccept = ownerDb.batch();
+  staleAccept.update(ownerDb.collection("projects").doc("proj_rename_acc"), {
+    filledSeats: 3,
+    memberUids: [STUDENT_OWNER, STUDENT_APPLICANT, STUDENT_THIRD],
+    status: "full",
+    lastJoinedMemberId: STUDENT_THIRD,
+    updatedAt: pastTime(),
+  });
+  staleAccept.set(ownerDb.collection("projects").doc("proj_rename_acc").collection("members").doc(STUDENT_THIRD), {
+    projectId: "proj_rename_acc",
+    projectOwnerId: STUDENT_OWNER,
+    userId: STUDENT_THIRD,
+    fullName: "Third Student",
+    memberRole: "member",
+    assignedRole: "Android Dev",
+    joinRequestId: reqId,
+    joinedAt: pastTime(),
+  });
+  staleAccept.update(ownerDb.collection("joinRequests").doc(reqId), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertFails(staleAccept.commit());
+
+  // Accepting using the applicant's current profile name "Third Renamed" succeeds
+  const currentAccept = ownerDb.batch();
+  currentAccept.update(ownerDb.collection("projects").doc("proj_rename_acc"), {
+    filledSeats: 3,
+    memberUids: [STUDENT_OWNER, STUDENT_APPLICANT, STUDENT_THIRD],
+    status: "full",
+    lastJoinedMemberId: STUDENT_THIRD,
+    updatedAt: pastTime(),
+  });
+  currentAccept.set(ownerDb.collection("projects").doc("proj_rename_acc").collection("members").doc(STUDENT_THIRD), {
+    projectId: "proj_rename_acc",
+    projectOwnerId: STUDENT_OWNER,
+    userId: STUDENT_THIRD,
+    fullName: "Third Renamed",
+    memberRole: "member",
+    assignedRole: "Android Dev",
+    joinRequestId: reqId,
+    joinedAt: pastTime(),
+  });
+  currentAccept.update(ownerDb.collection("joinRequests").doc(reqId), {
+    status: "accepted",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(currentAccept.commit());
+});
+
+test("joinRequests: student can get() a missing request then create it; unrelated user cannot read it", async () => {
+  await seedUsers();
+  await seedProjectWithMembersAndMentor("proj_get_join", null);
+
+  const thirdDb = authedDb(STUDENT_THIRD);
+  const fourthUid = "student_fourth";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(fourthUid).set(studentProfile(fourthUid, "Fourth Student"));
+  });
+  const fourthDb = authedDb(fourthUid);
+
+  const reqRef = thirdDb.collection("joinRequests").doc(`proj_get_join_${STUDENT_THIRD}`);
+  const missingSnap = await assertSucceeds(reqRef.get());
+  if (missingSnap.exists) {
+    throw new Error("Expected joinRequest not to exist before create");
+  }
+
+  await assertSucceeds(
+    reqRef.set(
+      joinRequestDoc("proj_get_join", STUDENT_OWNER, STUDENT_THIRD, { applicantName: "Third Student" })
+    )
+  );
+
+  // Unrelated student cannot read existing request
+  await assertFails(fourthDb.collection("joinRequests").doc(`proj_get_join_${STUDENT_THIRD}`).get());
+});
+
+test("mentorRequests: student can get() a missing request then create it; unrelated user cannot read it", async () => {
+  await seedUsers();
+  await seedProjectWithMembersAndMentor("proj_get_mentor", null);
+
+  const ownerDb = authedDb(STUDENT_OWNER);
+  const thirdDb = authedDb(STUDENT_THIRD);
+
+  const reqRef = ownerDb.collection("mentorRequests").doc(`proj_get_mentor_${MENTOR_APPROVED}`);
+  const missingSnap = await assertSucceeds(reqRef.get());
+  if (missingSnap.exists) {
+    throw new Error("Expected mentorRequest not to exist before create");
+  }
+
+  await assertSucceeds(
+    reqRef.set(mentorRequestDoc("proj_get_mentor", STUDENT_OWNER, MENTOR_APPROVED))
+  );
+
+  // Unrelated student cannot read existing request
+  await assertFails(thirdDb.collection("mentorRequests").doc(`proj_get_mentor_${MENTOR_APPROVED}`).get());
+});
+
+
+

@@ -433,7 +433,9 @@ class NexusRepository(
             val existing = docRef.get().await()
             if (existing.exists()) {
                 val status = existing.getString("status").orEmpty()
-                if (status != JoinRequestStatus.DECLINED.raw) {
+                val canResubmit = status == JoinRequestStatus.DECLINED.raw ||
+                    status == JoinRequestStatus.ACCEPTED.raw
+                if (!canResubmit) {
                     throw IllegalStateException("You already have a $status application for this project.")
                 }
                 docRef.update(
@@ -808,12 +810,19 @@ class NexusRepository(
             require(assignee.userId.isNotBlank()) { "Please assign a team member." }
             require(cleanCreator.isNotEmpty()) { "Profile name is required." }
 
+            val assigneeSnap = db.collection("users").document(assignee.userId).get().await()
+            val canonicalAssigneeName = assigneeSnap.getString("fullName")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.take(80)
+                ?: assignee.fullName.trim().take(80)
+
             val task = TaskItem(
                 projectId = projectId,
                 title = cleanTitle,
                 description = cleanDesc,
                 assigneeId = assignee.userId,
-                assigneeName = assignee.fullName.trim().take(80),
+                assigneeName = canonicalAssigneeName,
                 status = TaskStatus.TODO.raw,
                 evidenceLink = cleanLink,
                 createdById = userId,
@@ -852,17 +861,26 @@ class NexusRepository(
             require(cleanDesc.length <= 400) { "Notes must be 400 characters or fewer." }
             require(assigneeId.isNotBlank() && cleanAssigneeName.isNotEmpty()) { "Please select an assignee." }
 
-            docRef.update(
-                mapOf(
-                    "title" to cleanTitle,
-                    "description" to cleanDesc,
-                    "assigneeId" to assigneeId,
-                    "assigneeName" to cleanAssigneeName,
-                    "status" to status.raw,
-                    "evidenceLink" to cleanLink,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val existingSnap = docRef.get().await()
+            val existingAssigneeId = existingSnap.getString("assigneeId").orEmpty()
+            val updates = mutableMapOf<String, Any>(
+                "title" to cleanTitle,
+                "description" to cleanDesc,
+                "status" to status.raw,
+                "evidenceLink" to cleanLink,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (assigneeId != existingAssigneeId) {
+                val assigneeSnap = db.collection("users").document(assigneeId).get().await()
+                val canonicalAssigneeName = assigneeSnap.getString("fullName")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.take(80)
+                    ?: cleanAssigneeName
+                updates["assigneeId"] = assigneeId
+                updates["assigneeName"] = canonicalAssigneeName
+            }
+            docRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

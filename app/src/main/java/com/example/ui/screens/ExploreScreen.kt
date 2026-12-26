@@ -653,7 +653,7 @@ private fun ProjectCard(
                         )
                     }
 
-                    isMember || existingRequest?.decisionStatus == JoinRequestStatus.ACCEPTED -> {
+                    isMember -> {
                         StatusBadge(
                             label = "Joined",
                             containerColor = ext.successContainer,
@@ -674,7 +674,8 @@ private fun ProjectCard(
                         }
                     }
 
-                    existingRequest?.decisionStatus == JoinRequestStatus.DECLINED -> {
+                    existingRequest?.decisionStatus == JoinRequestStatus.DECLINED ||
+                        existingRequest?.decisionStatus == JoinRequestStatus.ACCEPTED -> {
                         if (project.hasOpenSeat) {
                             OutlinedButton(
                                 onClick = onApplyClick,
@@ -686,12 +687,21 @@ private fun ProjectCard(
                             ) {
                                 Text("Apply again")
                             }
-                        } else {
+                        } else if (existingRequest.decisionStatus == JoinRequestStatus.DECLINED) {
                             StatusBadge(
                                 label = "Declined",
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                 contentColor = ext.textSecondary
                             )
+                        } else {
+                            Button(
+                                onClick = {},
+                                enabled = false,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(project.projectStatus.label)
+                            }
                         }
                     }
 

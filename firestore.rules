@@ -194,8 +194,10 @@ service cloud.firestore {
              project.status != 'closed' &&
              !('mentorUid' in project) &&
              isApprovedMentorId(existing().mentorId) &&
-             matchesProfileName(request.auth.uid, incoming().ownerName) &&
-             matchesProfileName(existing().mentorId, incoming().mentorName) &&
+             (incoming().ownerName == existing().ownerName ||
+              matchesProfileName(request.auth.uid, incoming().ownerName)) &&
+             (incoming().mentorName == existing().mentorName ||
+              matchesProfileName(existing().mentorId, incoming().mentorName)) &&
              incoming().diff(existing()).affectedKeys().hasOnly([
                'projectTitle', 'projectCategory', 'ownerName', 'mentorName',
                'note', 'status', 'updatedAt'
@@ -409,7 +411,7 @@ service cloud.firestore {
     function isValidJoinRequestResubmit() {
       let project = projectData(existing().projectId);
       return existing().applicantId == request.auth.uid &&
-             existing().status == 'declined' &&
+             existing().status in ['declined', 'accepted'] &&
              incoming().status == 'pending' &&
              incoming().projectId == existing().projectId &&
              incoming().ownerId == existing().ownerId &&
@@ -420,7 +422,8 @@ service cloud.firestore {
              project.filledSeats < project.teamSize &&
              !(request.auth.uid in project.memberUids) &&
              incoming().requestedRole in project.openRoles &&
-             matchesProfileName(request.auth.uid, incoming().applicantName) &&
+             (incoming().applicantName == existing().applicantName ||
+              matchesProfileName(request.auth.uid, incoming().applicantName)) &&
              incoming().diff(existing()).affectedKeys().hasOnly([
                'projectTitle', 'applicantName', 'applicantDegree', 'applicantSkills',
                'requestedRole', 'pitchNote', 'status', 'updatedAt'
@@ -546,9 +549,11 @@ service cloud.firestore {
 
     // --- Step 2: Shared joinRequests ---
     match /joinRequests/{requestId} {
-      allow get: if isValidId(requestId) &&
-                    isSignedIn() &&
-                    (existing().applicantId == request.auth.uid || existing().ownerId == request.auth.uid);
+      allow get: if isValidId(requestId) && isSignedIn() &&
+        ((resource == null && isStudentUser()) ||
+         (resource != null &&
+          (resource.data.applicantId == request.auth.uid ||
+           resource.data.ownerId == request.auth.uid)));
 
       allow list: if isSignedIn() &&
                      (resource.data.applicantId == request.auth.uid || resource.data.ownerId == request.auth.uid);
@@ -616,7 +621,11 @@ service cloud.firestore {
                        incoming().createdByName == existing().createdByName &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().assigneeId in projectData(existing().projectId).memberUids &&
-                       matchesProfileName(incoming().assigneeId, incoming().assigneeName) &&
+                       (
+                         (incoming().assigneeId == existing().assigneeId &&
+                          incoming().assigneeName == existing().assigneeName) ||
+                         matchesProfileName(incoming().assigneeId, incoming().assigneeName)
+                       ) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'description', 'assigneeId', 'assigneeName',
                          'status', 'evidenceLink', 'updatedAt'
@@ -658,9 +667,11 @@ service cloud.firestore {
 
     // --- Step 4: Mentorship requests (owner requests approved mentor; mentor accepts atomically or declines) ---
     match /mentorRequests/{requestId} {
-      allow get: if isValidId(requestId) &&
-                    isSignedIn() &&
-                    (existing().ownerId == request.auth.uid || existing().mentorId == request.auth.uid);
+      allow get: if isValidId(requestId) && isSignedIn() &&
+        ((resource == null && isStudentUser()) ||
+         (resource != null &&
+          (resource.data.ownerId == request.auth.uid ||
+           resource.data.mentorId == request.auth.uid)));
 
       allow list: if isSignedIn() &&
                      (resource.data.ownerId == request.auth.uid || resource.data.mentorId == request.auth.uid);
